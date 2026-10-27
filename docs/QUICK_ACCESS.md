@@ -102,6 +102,7 @@ Settings → Quick Access: position (left/right), overlay size, sound effects, o
 
 ## Related docs
 
+- [QUICK_ACCESS_PERFORMANCE.md](QUICK_ACCESS_PERFORMANCE.md) — thumbnail CPU/RSS probe, results, and verification limits
 - [POST_CAPTURE.md](POST_CAPTURE.md) — after-capture routing into Quick Access
 - [CAPTURE.md](CAPTURE.md) — capture flows producing cards
 - [RECORDING.md](RECORDING.md) — GIF conversion placeholder swap

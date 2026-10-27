@@ -8,6 +8,7 @@
 import AppKit
 import AVFoundation
 import Foundation
+import ImageIO
 import os.log
 
 private let logger = Logger(subsystem: "Snapzy", category: "ThumbnailGenerator")
@@ -91,6 +92,8 @@ enum ThumbnailGenerator {
   // MARK: - Private Methods
 
   private static func generateFromImage(url: URL, maxSize: CGFloat) async -> NSImage? {
+    guard maxSize.isFinite, maxSize > 0 else { return nil }
+
     // Retry with backoff: 0ms, 100ms, 300ms
     let delays: [UInt64] = [0, 100, 300]
 
@@ -104,6 +107,11 @@ enum ThumbnailGenerator {
         continue
       }
 
+      if let thumbnail = downsampleImage(at: url, maxSize: maxSize) {
+        return thumbnail
+      }
+
+      // Keep AppKit's format support for sources ImageIO cannot decode.
       if let image = NSImage(contentsOf: url) {
         let normalizedImage = normalizeRetinaLogicalSizeIfNeeded(image)
         let originalSize = normalizedImage.size
@@ -141,6 +149,61 @@ enum ThumbnailGenerator {
 
     logger.error("Thumbnail generation failed after \(delays.count) attempts: \(url.lastPathComponent)")
     return nil
+  }
+
+  /// Decode at preview resolution rather than retaining a full-size bitmap just
+  /// to draw a small Quick Access card. Preserve the existing logical/Retina size.
+  private static func downsampleImage(at url: URL, maxSize: CGFloat) -> NSImage? {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, [
+      kCGImageSourceShouldCache: false
+    ] as CFDictionary),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+      let height = properties[kCGImagePropertyPixelHeight] as? NSNumber
+    else { return nil }
+
+    let pixelWidth = CGFloat(width.doubleValue)
+    let pixelHeight = CGFloat(height.doubleValue)
+    guard pixelWidth > 0, pixelHeight > 0 else { return nil }
+    let screenScale = NSScreen.main?.backingScaleFactor ?? 1.0
+    let dpiX = (properties[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue ?? 72
+    let dpiY = (properties[kCGImagePropertyDPIHeight] as? NSNumber)?.doubleValue ?? 72
+    var logicalSize = CGSize(
+      width: pixelWidth * 72 / (dpiX.isFinite && dpiX > 0 ? dpiX : 72),
+      height: pixelHeight * 72 / (dpiY.isFinite && dpiY > 0 ? dpiY : 72)
+    )
+    if screenScale > 1,
+       abs(logicalSize.width - pixelWidth) < 0.5,
+       abs(logicalSize.height - pixelHeight) < 0.5 {
+      logicalSize.width /= screenScale
+      logicalSize.height /= screenScale
+    }
+    let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+    let swapsAxes = (5...8).contains(orientation)
+    let orientedPixels = swapsAxes
+      ? CGSize(width: pixelHeight, height: pixelWidth)
+      : CGSize(width: pixelWidth, height: pixelHeight)
+    if swapsAxes {
+      logicalSize = CGSize(width: logicalSize.height, height: logicalSize.width)
+    }
+    guard logicalSize.width.isFinite, logicalSize.height.isFinite else { return nil }
+    let scale = min(maxSize / max(logicalSize.width, logicalSize.height), 1)
+    let size = CGSize(width: logicalSize.width * scale, height: logicalSize.height * scale)
+    // ImageIO scales uniformly in pixel space. With non-square DPI, request
+    // enough pixels on both axes so neither falls below the screen's density.
+    let decodeScale = min(1, max(
+      size.width / orientedPixels.width,
+      size.height / orientedPixels.height
+    ) * screenScale)
+    let pixelLimit = max(1, ceil(max(pixelWidth, pixelHeight) * decodeScale))
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceShouldCacheImmediately: true,
+      kCGImageSourceThumbnailMaxPixelSize: pixelLimit
+    ] as CFDictionary) else { return nil }
+
+    return NSImage(cgImage: image, size: size)
   }
 
   private static func generateFromVideo(url: URL, maxSize: CGFloat) async -> ThumbnailResult {

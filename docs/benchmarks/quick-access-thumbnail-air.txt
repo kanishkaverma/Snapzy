@@ -1,0 +1,214 @@
+# Quick Access thumbnail measurements on air
+# Apple M1, 16 GiB RAM, macOS 15.7.5; Swift 6.1.2; -O, Swift 6 mode.
+# Production enum has explicit MainActor in temporary copy (matches app default).
+# Single=one thumbnail per fresh process. Burst=five back-to-back calls, no UI run-loop drain.
+
+## snapzy-single-baseline-1.log
+source_sha256=58fe4e89b24e9843ab0c4fdb9f5bfee9a2316a97cc71bd6efb0906f64c4f8075
+case=large.jpg iterations=1 wall_ms=29.149 process_cpu_s=0.029149 peak_rss_mib=26.453 checksum=667 result=PASS
+case=large.png iterations=1 wall_ms=115.839 process_cpu_s=0.129061 peak_rss_mib=115.531 checksum=667 result=PASS
+case=wide.png iterations=1 wall_ms=151.589 process_cpu_s=0.164998 peak_rss_mib=144.875 checksum=450 result=PASS
+case=small.png iterations=1 wall_ms=3.243 process_cpu_s=0.016897 peak_rss_mib=19.656 checksum=120 result=PASS
+case=sample.tiff iterations=1 wall_ms=6.455 process_cpu_s=0.020419 peak_rss_mib=24.609 checksum=600 result=PASS
+case=sample.gif iterations=1 wall_ms=8.239 process_cpu_s=0.022389 peak_rss_mib=22.938 checksum=600 result=PASS
+case=small.png iterations=5 wall_ms=852.064 process_cpu_s=0.023653 peak_rss_mib=20.031 checksum=600 result=PASS
+functional=transparent.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=retina.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=anisotropic.tiff logical=(200.0, 200.0) pixels=400x400 result=PASS
+functional=rotated.jpg logical=(100.0, 200.0) pixels=200x400 result=PASS
+functional=vector.pdf logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=all-eight-exif-orientations result=PASS
+functional=small-no-upscale,routing,delayed-file-retry result=PASS
+
+## snapzy-single-candidate-1.log
+source_sha256=1c1bc988234d7dd59d920b4f274a5a9cd0e78160bf13398d64122190d209b12f
+case=large.jpg iterations=1 wall_ms=9.821 process_cpu_s=0.024177 peak_rss_mib=17.453 checksum=667 result=PASS
+case=large.png iterations=1 wall_ms=64.014 process_cpu_s=0.077847 peak_rss_mib=24.703 checksum=667 result=PASS
+case=wide.png iterations=1 wall_ms=80.609 process_cpu_s=0.094352 peak_rss_mib=32.125 checksum=450 result=PASS
+case=small.png iterations=1 wall_ms=1.371 process_cpu_s=0.015154 peak_rss_mib=14.609 checksum=120 result=PASS
+case=sample.tiff iterations=1 wall_ms=2.927 process_cpu_s=0.016499 peak_rss_mib=17.953 checksum=600 result=PASS
+case=sample.gif iterations=1 wall_ms=4.524 process_cpu_s=0.018377 peak_rss_mib=16.625 checksum=600 result=PASS
+case=small.png iterations=5 wall_ms=826.812 process_cpu_s=0.025490 peak_rss_mib=20.469 checksum=600 result=PASS
+functional=transparent.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=retina.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=anisotropic.tiff logical=(200.0, 200.0) pixels=800x400 result=PASS
+functional=rotated.jpg logical=(100.0, 200.0) pixels=200x400 result=PASS
+functional=vector.pdf logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=all-eight-exif-orientations result=PASS
+functional=small-no-upscale,routing,delayed-file-retry result=PASS
+functional=invalid-size result=PASS
+
+## snapzy-single-baseline-2.log
+source_sha256=58fe4e89b24e9843ab0c4fdb9f5bfee9a2316a97cc71bd6efb0906f64c4f8075
+case=large.jpg iterations=1 wall_ms=29.031 process_cpu_s=0.029140 peak_rss_mib=26.516 checksum=667 result=PASS
+case=large.png iterations=1 wall_ms=119.003 process_cpu_s=0.132714 peak_rss_mib=115.750 checksum=667 result=PASS
+case=wide.png iterations=1 wall_ms=153.033 process_cpu_s=0.166557 peak_rss_mib=145.094 checksum=450 result=PASS
+case=small.png iterations=1 wall_ms=2.847 process_cpu_s=0.016203 peak_rss_mib=19.719 checksum=120 result=PASS
+case=sample.tiff iterations=1 wall_ms=6.087 process_cpu_s=0.019182 peak_rss_mib=24.094 checksum=600 result=PASS
+case=sample.gif iterations=1 wall_ms=7.513 process_cpu_s=0.020816 peak_rss_mib=22.578 checksum=600 result=PASS
+case=small.png iterations=5 wall_ms=840.980 process_cpu_s=0.023339 peak_rss_mib=20.234 checksum=600 result=PASS
+functional=transparent.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=retina.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=anisotropic.tiff logical=(200.0, 200.0) pixels=400x400 result=PASS
+functional=rotated.jpg logical=(100.0, 200.0) pixels=200x400 result=PASS
+functional=vector.pdf logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=all-eight-exif-orientations result=PASS
+functional=small-no-upscale,routing,delayed-file-retry result=PASS
+
+## snapzy-single-candidate-2.log
+source_sha256=1c1bc988234d7dd59d920b4f274a5a9cd0e78160bf13398d64122190d209b12f
+case=large.jpg iterations=1 wall_ms=9.865 process_cpu_s=0.024375 peak_rss_mib=17.031 checksum=667 result=PASS
+case=large.png iterations=1 wall_ms=63.958 process_cpu_s=0.077514 peak_rss_mib=24.500 checksum=667 result=PASS
+case=wide.png iterations=1 wall_ms=83.436 process_cpu_s=0.097605 peak_rss_mib=32.234 checksum=450 result=PASS
+case=small.png iterations=1 wall_ms=1.555 process_cpu_s=0.016625 peak_rss_mib=14.891 checksum=120 result=PASS
+case=sample.tiff iterations=1 wall_ms=3.132 process_cpu_s=0.017232 peak_rss_mib=18.141 checksum=600 result=PASS
+case=sample.gif iterations=1 wall_ms=4.516 process_cpu_s=0.018819 peak_rss_mib=16.688 checksum=600 result=PASS
+case=small.png iterations=5 wall_ms=857.970 process_cpu_s=0.025935 peak_rss_mib=20.219 checksum=600 result=PASS
+functional=transparent.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=retina.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=anisotropic.tiff logical=(200.0, 200.0) pixels=800x400 result=PASS
+functional=rotated.jpg logical=(100.0, 200.0) pixels=200x400 result=PASS
+functional=vector.pdf logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=all-eight-exif-orientations result=PASS
+functional=small-no-upscale,routing,delayed-file-retry result=PASS
+functional=invalid-size result=PASS
+
+## snapzy-single-baseline-3.log
+source_sha256=58fe4e89b24e9843ab0c4fdb9f5bfee9a2316a97cc71bd6efb0906f64c4f8075
+case=large.jpg iterations=1 wall_ms=28.556 process_cpu_s=0.028836 peak_rss_mib=26.547 checksum=667 result=PASS
+case=large.png iterations=1 wall_ms=117.001 process_cpu_s=0.130264 peak_rss_mib=115.391 checksum=667 result=PASS
+case=wide.png iterations=1 wall_ms=153.915 process_cpu_s=0.167431 peak_rss_mib=144.891 checksum=450 result=PASS
+case=small.png iterations=1 wall_ms=2.808 process_cpu_s=0.016130 peak_rss_mib=19.703 checksum=120 result=PASS
+case=sample.tiff iterations=1 wall_ms=6.191 process_cpu_s=0.019405 peak_rss_mib=24.375 checksum=600 result=PASS
+case=sample.gif iterations=1 wall_ms=7.617 process_cpu_s=0.020676 peak_rss_mib=22.734 checksum=600 result=PASS
+case=small.png iterations=5 wall_ms=852.926 process_cpu_s=0.023139 peak_rss_mib=19.828 checksum=600 result=PASS
+functional=transparent.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=retina.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=anisotropic.tiff logical=(200.0, 200.0) pixels=400x400 result=PASS
+functional=rotated.jpg logical=(100.0, 200.0) pixels=200x400 result=PASS
+functional=vector.pdf logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=all-eight-exif-orientations result=PASS
+functional=small-no-upscale,routing,delayed-file-retry result=PASS
+
+## snapzy-single-candidate-3.log
+source_sha256=1c1bc988234d7dd59d920b4f274a5a9cd0e78160bf13398d64122190d209b12f
+case=large.jpg iterations=1 wall_ms=9.731 process_cpu_s=0.024118 peak_rss_mib=17.281 checksum=667 result=PASS
+case=large.png iterations=1 wall_ms=63.880 process_cpu_s=0.077555 peak_rss_mib=24.547 checksum=667 result=PASS
+case=wide.png iterations=1 wall_ms=80.002 process_cpu_s=0.093703 peak_rss_mib=32.156 checksum=450 result=PASS
+case=small.png iterations=1 wall_ms=1.467 process_cpu_s=0.015303 peak_rss_mib=14.531 checksum=120 result=PASS
+case=sample.tiff iterations=1 wall_ms=3.026 process_cpu_s=0.016658 peak_rss_mib=17.781 checksum=600 result=PASS
+case=sample.gif iterations=1 wall_ms=4.473 process_cpu_s=0.017953 peak_rss_mib=16.234 checksum=600 result=PASS
+case=small.png iterations=5 wall_ms=856.333 process_cpu_s=0.030482 peak_rss_mib=20.547 checksum=600 result=PASS
+functional=transparent.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=retina.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=anisotropic.tiff logical=(200.0, 200.0) pixels=800x400 result=PASS
+functional=rotated.jpg logical=(100.0, 200.0) pixels=200x400 result=PASS
+functional=vector.pdf logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=all-eight-exif-orientations result=PASS
+functional=small-no-upscale,routing,delayed-file-retry result=PASS
+functional=invalid-size result=PASS
+
+## snapzy-measured-baseline-1.log
+source_sha256=58fe4e89b24e9843ab0c4fdb9f5bfee9a2316a97cc71bd6efb0906f64c4f8075
+case=large.jpg iterations=5 wall_ms=101.062 process_cpu_s=0.053555 peak_rss_mib=44.094 checksum=3335 result=PASS
+case=large.png iterations=5 wall_ms=598.627 process_cpu_s=0.613349 peak_rss_mib=494.078 checksum=3335 result=PASS
+case=wide.png iterations=5 wall_ms=765.111 process_cpu_s=0.778612 peak_rss_mib=640.438 checksum=2250 result=PASS
+case=small.png iterations=5 wall_ms=3.832 process_cpu_s=0.017213 peak_rss_mib=19.703 checksum=600 result=PASS
+case=sample.tiff iterations=5 wall_ms=18.558 process_cpu_s=0.031766 peak_rss_mib=39.359 checksum=3000 result=PASS
+case=sample.gif iterations=5 wall_ms=25.864 process_cpu_s=0.039112 peak_rss_mib=32.609 checksum=3000 result=PASS
+case=small.png iterations=5 wall_ms=839.316 process_cpu_s=0.023906 peak_rss_mib=19.844 checksum=600 result=PASS
+functional=transparent.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=retina.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=anisotropic.tiff logical=(200.0, 200.0) pixels=400x400 result=PASS
+functional=rotated.jpg logical=(100.0, 200.0) pixels=200x400 result=PASS
+functional=vector.pdf logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=all-eight-exif-orientations result=PASS
+functional=small-no-upscale,routing,delayed-file-retry result=PASS
+
+## snapzy-measured-candidate-1.log
+source_sha256=1c1bc988234d7dd59d920b4f274a5a9cd0e78160bf13398d64122190d209b12f
+case=large.jpg iterations=5 wall_ms=43.766 process_cpu_s=0.059056 peak_rss_mib=21.328 checksum=3335 result=PASS
+case=large.png iterations=5 wall_ms=341.647 process_cpu_s=0.355321 peak_rss_mib=39.688 checksum=3335 result=PASS
+case=wide.png iterations=5 wall_ms=388.464 process_cpu_s=0.403017 peak_rss_mib=32.906 checksum=2250 result=PASS
+case=small.png iterations=5 wall_ms=2.572 process_cpu_s=0.016428 peak_rss_mib=14.922 checksum=600 result=PASS
+case=sample.tiff iterations=5 wall_ms=10.143 process_cpu_s=0.023793 peak_rss_mib=20.875 checksum=3000 result=PASS
+case=sample.gif iterations=5 wall_ms=17.768 process_cpu_s=0.031475 peak_rss_mib=19.250 checksum=3000 result=PASS
+case=small.png iterations=5 wall_ms=858.669 process_cpu_s=0.027182 peak_rss_mib=20.594 checksum=600 result=PASS
+functional=transparent.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=retina.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=anisotropic.tiff logical=(200.0, 200.0) pixels=800x400 result=PASS
+functional=rotated.jpg logical=(100.0, 200.0) pixels=200x400 result=PASS
+functional=vector.pdf logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=all-eight-exif-orientations result=PASS
+functional=small-no-upscale,routing,delayed-file-retry result=PASS
+functional=invalid-size result=PASS
+
+## snapzy-measured-baseline-2.log
+source_sha256=58fe4e89b24e9843ab0c4fdb9f5bfee9a2316a97cc71bd6efb0906f64c4f8075
+case=large.jpg iterations=5 wall_ms=103.724 process_cpu_s=0.056111 peak_rss_mib=43.828 checksum=3335 result=PASS
+case=large.png iterations=5 wall_ms=573.804 process_cpu_s=0.588890 peak_rss_mib=494.938 checksum=3335 result=PASS
+case=wide.png iterations=5 wall_ms=775.279 process_cpu_s=0.788268 peak_rss_mib=639.062 checksum=2250 result=PASS
+case=small.png iterations=5 wall_ms=3.748 process_cpu_s=0.018714 peak_rss_mib=19.438 checksum=600 result=PASS
+case=sample.tiff iterations=5 wall_ms=18.465 process_cpu_s=0.031713 peak_rss_mib=39.375 checksum=3000 result=PASS
+case=sample.gif iterations=5 wall_ms=25.769 process_cpu_s=0.038945 peak_rss_mib=32.641 checksum=3000 result=PASS
+case=small.png iterations=5 wall_ms=854.861 process_cpu_s=0.022833 peak_rss_mib=19.891 checksum=600 result=PASS
+functional=transparent.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=retina.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=anisotropic.tiff logical=(200.0, 200.0) pixels=400x400 result=PASS
+functional=rotated.jpg logical=(100.0, 200.0) pixels=200x400 result=PASS
+functional=vector.pdf logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=all-eight-exif-orientations result=PASS
+functional=small-no-upscale,routing,delayed-file-retry result=PASS
+
+## snapzy-measured-candidate-2.log
+source_sha256=1c1bc988234d7dd59d920b4f274a5a9cd0e78160bf13398d64122190d209b12f
+case=large.jpg iterations=5 wall_ms=43.641 process_cpu_s=0.059369 peak_rss_mib=21.297 checksum=3335 result=PASS
+case=large.png iterations=5 wall_ms=315.244 process_cpu_s=0.328906 peak_rss_mib=28.188 checksum=3335 result=PASS
+case=wide.png iterations=5 wall_ms=407.709 process_cpu_s=0.421506 peak_rss_mib=35.516 checksum=2250 result=PASS
+case=small.png iterations=5 wall_ms=2.611 process_cpu_s=0.016586 peak_rss_mib=14.688 checksum=600 result=PASS
+case=sample.tiff iterations=5 wall_ms=10.191 process_cpu_s=0.023670 peak_rss_mib=20.625 checksum=3000 result=PASS
+case=sample.gif iterations=5 wall_ms=17.813 process_cpu_s=0.031637 peak_rss_mib=19.125 checksum=3000 result=PASS
+case=small.png iterations=5 wall_ms=856.793 process_cpu_s=0.030355 peak_rss_mib=20.500 checksum=600 result=PASS
+functional=transparent.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=retina.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=anisotropic.tiff logical=(200.0, 200.0) pixels=800x400 result=PASS
+functional=rotated.jpg logical=(100.0, 200.0) pixels=200x400 result=PASS
+functional=vector.pdf logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=all-eight-exif-orientations result=PASS
+functional=small-no-upscale,routing,delayed-file-retry result=PASS
+functional=invalid-size result=PASS
+
+## snapzy-measured-baseline-3.log
+source_sha256=58fe4e89b24e9843ab0c4fdb9f5bfee9a2316a97cc71bd6efb0906f64c4f8075
+case=large.jpg iterations=5 wall_ms=102.136 process_cpu_s=0.053285 peak_rss_mib=44.109 checksum=3335 result=PASS
+case=large.png iterations=5 wall_ms=574.860 process_cpu_s=0.589879 peak_rss_mib=494.156 checksum=3335 result=PASS
+case=wide.png iterations=5 wall_ms=762.798 process_cpu_s=0.777176 peak_rss_mib=638.891 checksum=2250 result=PASS
+case=small.png iterations=5 wall_ms=4.038 process_cpu_s=0.018171 peak_rss_mib=19.625 checksum=600 result=PASS
+case=sample.tiff iterations=5 wall_ms=18.635 process_cpu_s=0.031807 peak_rss_mib=39.297 checksum=3000 result=PASS
+case=sample.gif iterations=5 wall_ms=25.879 process_cpu_s=0.039364 peak_rss_mib=32.984 checksum=3000 result=PASS
+case=small.png iterations=5 wall_ms=850.831 process_cpu_s=0.023671 peak_rss_mib=20.172 checksum=600 result=PASS
+functional=transparent.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=retina.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=anisotropic.tiff logical=(200.0, 200.0) pixels=400x400 result=PASS
+functional=rotated.jpg logical=(100.0, 200.0) pixels=200x400 result=PASS
+functional=vector.pdf logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=all-eight-exif-orientations result=PASS
+functional=small-no-upscale,routing,delayed-file-retry result=PASS
+
+## snapzy-measured-candidate-3.log
+source_sha256=1c1bc988234d7dd59d920b4f274a5a9cd0e78160bf13398d64122190d209b12f
+case=large.jpg iterations=5 wall_ms=46.963 process_cpu_s=0.063146 peak_rss_mib=21.641 checksum=3335 result=PASS
+case=large.png iterations=5 wall_ms=322.152 process_cpu_s=0.336254 peak_rss_mib=28.203 checksum=3335 result=PASS
+case=wide.png iterations=5 wall_ms=405.955 process_cpu_s=0.420377 peak_rss_mib=35.656 checksum=2250 result=PASS
+case=small.png iterations=5 wall_ms=2.755 process_cpu_s=0.017407 peak_rss_mib=14.781 checksum=600 result=PASS
+case=sample.tiff iterations=5 wall_ms=10.660 process_cpu_s=0.024877 peak_rss_mib=20.578 checksum=3000 result=PASS
+case=sample.gif iterations=5 wall_ms=18.903 process_cpu_s=0.034263 peak_rss_mib=19.516 checksum=3000 result=PASS
+case=small.png iterations=5 wall_ms=851.494 process_cpu_s=0.023438 peak_rss_mib=20.469 checksum=600 result=PASS
+functional=transparent.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=retina.png logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=anisotropic.tiff logical=(200.0, 200.0) pixels=800x400 result=PASS
+functional=rotated.jpg logical=(100.0, 200.0) pixels=200x400 result=PASS
+functional=vector.pdf logical=(200.0, 100.0) pixels=400x200 result=PASS
+functional=all-eight-exif-orientations result=PASS
+functional=small-no-upscale,routing,delayed-file-retry result=PASS
+functional=invalid-size result=PASS
