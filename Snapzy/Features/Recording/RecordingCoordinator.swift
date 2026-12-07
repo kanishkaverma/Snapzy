@@ -542,6 +542,9 @@ final class RecordingCoordinator: ObservableObject {
 
   private func closePreRecordUI() {
     for overlay in regionOverlayWindows {
+      CaptureChromeWindowRegistry.shared.unregister(overlay)
+      overlay.orderOut(nil)
+      overlay.contentView = nil
       overlay.close()
     }
     regionOverlayWindows.removeAll()
@@ -1466,7 +1469,11 @@ final class RecordingCoordinator: ObservableObject {
       window.detachRecordingOutput(writer.output)
     }
     studioCameraWriter = nil
-    cameraOverlayWindow?.close()
+    if let window = cameraOverlayWindow {
+      window.orderOut(nil)
+      window.close()
+      window.contentView = nil
+    }
     cameraOverlayWindow = nil
   }
 
@@ -1607,10 +1614,18 @@ final class RecordingCoordinator: ObservableObject {
     toolbarWindow?.annotationState.stopCleanupTimer()
     toolbarWindow?.annotationState.isAnnotationEnabled = false
 
-    annotationToolbarWindow?.close()
+    if let toolbar = annotationToolbarWindow {
+      toolbar.orderOut(nil)
+      toolbar.contentView = nil
+      toolbar.close()
+    }
     annotationToolbarWindow = nil
 
-    annotationOverlayWindow?.close()
+    if let overlay = annotationOverlayWindow {
+      overlay.orderOut(nil)
+      overlay.contentView = nil
+      overlay.close()
+    }
     annotationOverlayWindow = nil
   }
 
@@ -1657,7 +1672,11 @@ final class RecordingCoordinator: ObservableObject {
     }
     clickHighlightService?.stop()
     clickHighlightService = nil
-    clickHighlightWindow?.close()
+    if let window = clickHighlightWindow {
+      window.orderOut(nil)
+      window.contentView = nil
+      window.close()
+    }
     clickHighlightWindow = nil
   }
 
@@ -1693,7 +1712,11 @@ final class RecordingCoordinator: ObservableObject {
     }
     keystrokeMonitorService?.stop()
     keystrokeMonitorService = nil
-    keystrokeOverlayWindow?.close()
+    if let window = keystrokeOverlayWindow {
+      window.orderOut(nil)
+      window.contentView = nil
+      window.close()
+    }
     keystrokeOverlayWindow = nil
   }
 

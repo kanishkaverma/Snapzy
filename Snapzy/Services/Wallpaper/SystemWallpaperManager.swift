@@ -7,7 +7,11 @@
 
 import AppKit
 import Combine
+import CoreGraphics
+import CryptoKit
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 class SystemWallpaperManager: ObservableObject {
   static let shared = SystemWallpaperManager()
@@ -24,10 +28,24 @@ class SystemWallpaperManager: ObservableObject {
   private var loadingURLs = Set<URL>()
   private var pendingThumbnailCompletions: [URL: [(NSImage?) -> Void]] = [:]
   private let cacheQueue = DispatchQueue(label: "wallpaper.thumbnail.cache", qos: .userInitiated)
+  /// Serial decode queue prevents 12 huge progressive JPEGs from decoding simultaneously.
+  private let thumbnailDecodeQueue = DispatchQueue(label: "wallpaper.thumbnail.decode", qos: .utility)
+  private let diskThumbnailCacheDirectory: URL? = {
+    guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+      return nil
+    }
+    let dir = caches
+      .appendingPathComponent("Snapzy", isDirectory: true)
+      .appendingPathComponent("WallpaperThumbnails", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir
+  }()
 
   // MARK: - Preview Cache (Canvas Display Optimization)
 
   private let previewCache = NSCache<NSURL, NSImage>()
+  private var loadingPreviewURLs = Set<URL>()
+  private var pendingPreviewCompletions: [URL: [(NSImage?) -> Void]] = [:]
 
   /// Preview size from config (default 2048px for retina 1024pt)
   private var previewSize: CGFloat { WallpaperQualityConfig.maxResolution }
@@ -87,15 +105,67 @@ class SystemWallpaperManager: ObservableObject {
   }
 
   private init() {
-    // Configure cache limits
-    thumbnailCache.countLimit = 100
-    thumbnailCache.totalCostLimit = 50 * 1024 * 1024  // 50MB max
+    // Configure cache limits (explicit byte costs passed on insert so totalCostLimit is enforced)
+    thumbnailCache.countLimit = 48
+    thumbnailCache.totalCostLimit = 8 * 1024 * 1024  // 8MB max (96px thumbs ~36KB each)
 
-    // Preview cache: fewer items but larger (2048px images ~4MB each)
-    previewCache.countLimit = 20
-    previewCache.totalCostLimit = 100 * 1024 * 1024  // 100MB max
+    // Preview cache: keep only recently used canvas wallpapers (~8-16MB each at 2048px)
+    previewCache.countLimit = 4
+    previewCache.totalCostLimit = 32 * 1024 * 1024  // 32MB max
 
     loadCustomWallpapers()
+  }
+
+  /// Evict large canvas wallpaper previews when no editor windows remain open.
+  func clearPreviewCache() {
+    previewCache.removeAllObjects()
+  }
+
+  /// Estimate decoded RGBA byte size for NSCache cost accounting.
+  nonisolated private static func decodedByteCost(for cgImage: CGImage) -> Int {
+    max(cgImage.bytesPerRow * cgImage.height, 1)
+  }
+
+  /// Synchronously downsample a wallpaper image on disk via ImageIO without decoding full-res.
+  nonisolated static func downsampledImage(from url: URL, maxPixelSize: CGFloat) -> NSImage? {
+    autoreleasepool {
+      let didStartAccessing = url.startAccessingSecurityScopedResource()
+      defer {
+        if didStartAccessing {
+          url.stopAccessingSecurityScopedResource()
+        }
+      }
+
+      let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
+      guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary) else {
+        return nil
+      }
+
+      var effectiveMaxSize = max(maxPixelSize, 1)
+      if let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
+         let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+         let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+         width > 0, height > 0 {
+        effectiveMaxSize = min(effectiveMaxSize, CGFloat(max(width, height)))
+      }
+
+      let downsampleOptions: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: effectiveMaxSize
+      ]
+
+      guard let cgImage = CGImageSourceCreateThumbnailAtIndex(
+        imageSource,
+        0,
+        downsampleOptions as CFDictionary
+      ) else {
+        return nil
+      }
+
+      return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+    }
   }
 
   // MARK: - Custom Wallpaper Persistence
@@ -226,8 +296,6 @@ class SystemWallpaperManager: ObservableObject {
     if resolvedEntries != decodedEntries {
       saveCustomWallpaperBookmarks()
     }
-
-    preloadThumbnails(for: resolvedWallpapers)
   }
 
   private func saveCustomWallpaperBookmarks() {
@@ -288,14 +356,15 @@ class SystemWallpaperManager: ObservableObject {
       return
     }
 
-    // Load and downsample on background thread
-    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+    // Load and downsample sequentially on dedicated background queue (with disk thumbnail cache)
+    thumbnailDecodeQueue.async { [weak self] in
       guard let self = self else { return }
 
-      let thumbnail = self.createDownsampledThumbnail(from: url)
+      let result = self.loadOrCreateDiskCachedThumbnail(from: url)
+      let thumbnail = result?.image
 
-      if let thumbnail = thumbnail {
-        self.thumbnailCache.setObject(thumbnail, forKey: url as NSURL)
+      if let result {
+        self.thumbnailCache.setObject(result.image, forKey: url as NSURL, cost: result.cost)
       }
 
       let completions: [(NSImage?) -> Void] = self.cacheQueue.sync {
@@ -310,47 +379,101 @@ class SystemWallpaperManager: ObservableObject {
     }
   }
 
-  /// Create downsampled thumbnail using ImageIO (memory efficient)
-  private func createDownsampledThumbnail(from url: URL) -> NSImage? {
-    createDownsampledImage(from: url, maxSize: thumbnailSize)
+  /// Read tiny 96px JPEG thumbnail from disk cache if valid, else downsample once and persist it.
+  /// Avoids decoding multi-MB progressive bundled wallpaper JPEGs on every app session.
+  private func loadOrCreateDiskCachedThumbnail(from url: URL) -> (image: NSImage, cost: Int)? {
+    let diskCacheURL = diskThumbnailURL(for: url)
+    if let diskCacheURL,
+       FileManager.default.fileExists(atPath: diskCacheURL.path),
+       let cached = decodeCachedThumbnail(at: diskCacheURL) {
+      return cached
+    }
+
+    guard let generated = createDownsampledImageWithCost(from: url, maxSize: thumbnailSize) else {
+      return nil
+    }
+
+    if let diskCacheURL,
+       let cgImage = generated.image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+      writeDiskThumbnail(cgImage, to: diskCacheURL)
+    }
+    return generated
   }
 
-  /// Create downsampled image using ImageIO (memory efficient)
-  /// - Parameters:
-  ///   - url: Source image URL
-  ///   - maxSize: Maximum pixel dimension for the output
-  private func createDownsampledImage(from url: URL, maxSize: CGFloat) -> NSImage? {
-    return withSecurityScopedAccess(to: url) {
-      let options: [CFString: Any] = [
-        kCGImageSourceShouldCache: false
-      ]
+  private func diskThumbnailURL(for sourceURL: URL) -> URL? {
+    guard let dir = diskThumbnailCacheDirectory else { return nil }
+    let fileSize: Int64 = withSecurityScopedAccess(to: sourceURL) {
+      let attrs = try? FileManager.default.attributesOfItem(atPath: sourceURL.path)
+      return (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+    let keyInput = "\(sourceURL.standardizedFileURL.path)|\(fileSize)|\(Int(thumbnailSize))"
+    let digest = SHA256.hash(data: Data(keyInput.utf8))
+    let hash = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    return dir.appendingPathComponent("\(hash).jpg")
+  }
 
-      guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary) else {
+  private func decodeCachedThumbnail(at url: URL) -> (image: NSImage, cost: Int)? {
+    autoreleasepool {
+      let options: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
+      guard let source = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary),
+            let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
         return nil
       }
+      let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+      return (image, Self.decodedByteCost(for: cgImage))
+    }
+  }
 
-      // Get source image dimensions to avoid requesting thumbnail larger than source
-      // This prevents "kCGImageSourceThumbnailMaxPixelSize is larger than image-dimension" warnings
-      var effectiveMaxSize = maxSize
-      if let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
-         let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
-         let height = properties[kCGImagePropertyPixelHeight] as? CGFloat {
-        let sourceMaxDimension = max(width, height)
-        effectiveMaxSize = min(maxSize, sourceMaxDimension)
+  private func writeDiskThumbnail(_ cgImage: CGImage, to url: URL) {
+    autoreleasepool {
+      guard let destination = CGImageDestinationCreateWithURL(
+        url as CFURL,
+        UTType.jpeg.identifier as CFString,
+        1,
+        nil
+      ) else { return }
+      let props: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.78]
+      CGImageDestinationAddImage(destination, cgImage, props as CFDictionary)
+      _ = CGImageDestinationFinalize(destination)
+    }
+  }
+
+  /// Create downsampled image using ImageIO (memory efficient) with exact decoded byte cost.
+  private func createDownsampledImageWithCost(from url: URL, maxSize: CGFloat) -> (image: NSImage, cost: Int)? {
+    return autoreleasepool {
+      withSecurityScopedAccess(to: url) {
+        let options: [CFString: Any] = [
+          kCGImageSourceShouldCache: false
+        ]
+
+        guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary) else {
+          return nil
+        }
+
+        // Get source image dimensions to avoid requesting thumbnail larger than source
+        // This prevents "kCGImageSourceThumbnailMaxPixelSize is larger than image-dimension" warnings
+        var effectiveMaxSize = maxSize
+        if let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
+           let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
+           let height = properties[kCGImagePropertyPixelHeight] as? CGFloat {
+          let sourceMaxDimension = max(width, height)
+          effectiveMaxSize = min(maxSize, sourceMaxDimension)
+        }
+
+        let downsampleOptions: [CFString: Any] = [
+          kCGImageSourceCreateThumbnailFromImageAlways: true,
+          kCGImageSourceShouldCacheImmediately: true,
+          kCGImageSourceCreateThumbnailWithTransform: true,
+          kCGImageSourceThumbnailMaxPixelSize: effectiveMaxSize
+        ]
+
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, downsampleOptions as CFDictionary) else {
+          return nil
+        }
+
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        return (image, Self.decodedByteCost(for: cgImage))
       }
-
-      let downsampleOptions: [CFString: Any] = [
-        kCGImageSourceCreateThumbnailFromImageAlways: true,
-        kCGImageSourceShouldCacheImmediately: true,
-        kCGImageSourceCreateThumbnailWithTransform: true,
-        kCGImageSourceThumbnailMaxPixelSize: effectiveMaxSize
-      ]
-
-      guard let cgImage = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, downsampleOptions as CFDictionary) else {
-        return nil
-      }
-
-      return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
   }
 
@@ -365,18 +488,38 @@ class SystemWallpaperManager: ObservableObject {
       return
     }
 
+    var shouldStartLoad = false
+    cacheQueue.sync {
+      if loadingPreviewURLs.contains(url) {
+        pendingPreviewCompletions[url, default: []].append(completion)
+      } else {
+        loadingPreviewURLs.insert(url)
+        pendingPreviewCompletions[url] = [completion]
+        shouldStartLoad = true
+      }
+    }
+
+    guard shouldStartLoad else { return }
+
     // Load and downsample on background thread
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       guard let self = self else { return }
 
-      let preview = self.createDownsampledImage(from: url, maxSize: self.previewSize)
+      let result = self.createDownsampledImageWithCost(from: url, maxSize: self.previewSize)
+      let preview = result?.image
 
-      if let preview = preview {
-        self.previewCache.setObject(preview, forKey: url as NSURL)
+      if let result {
+        self.previewCache.setObject(result.image, forKey: url as NSURL, cost: result.cost)
+      }
+
+      let completions: [(NSImage?) -> Void] = self.cacheQueue.sync {
+        let completions = self.pendingPreviewCompletions.removeValue(forKey: url) ?? []
+        _ = self.loadingPreviewURLs.remove(url)
+        return completions
       }
 
       DispatchQueue.main.async {
-        completion(preview)
+        completions.forEach { $0(preview) }
       }
     }
   }
@@ -399,9 +542,6 @@ class SystemWallpaperManager: ObservableObject {
     defaultWallpapers = wallpapers
     accessDenied = wallpapers.isEmpty
     isLoading = false
-
-    // Preload first batch of thumbnails
-    preloadThumbnails(for: wallpapers)
   }
 
   private func enumerateBundledDefaultWallpapers() -> [WallpaperItem] {

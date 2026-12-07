@@ -80,6 +80,8 @@ final class HeadlessTranslationHost {
     teardownTask = Task { @MainActor [weak self] in
       try? await Task.sleep(nanoseconds: Self.idleLifetime)
       guard !Task.isCancelled, let self, !self.model.isBusy else { return }
+      self.panel?.orderOut(nil)
+      self.panel?.contentView = nil
       self.panel?.close()
       self.panel = nil
     }

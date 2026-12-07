@@ -747,6 +747,11 @@ struct CaptureSettingsPreview: View {
     }
   }
 
+  @MainActor
+  static func clearCache() {
+    NotesWindowSnapshot.clearCache()
+  }
+
   private var specLine: some View {
     Text(specValues.joined(separator: "  ·  "))
       .font(.system(size: 10, weight: .semibold, design: .rounded))
@@ -797,6 +802,11 @@ private struct NotesWindowSnapshot: View {
     MockNotesWindow(highlightsLink: highlightsLink)
       .frame(width: size.width, height: size.height)
       .shadow(color: .black.opacity(shadowOpacity), radius: 14, x: 0, y: 8)
+  }
+
+  @MainActor
+  static func clearCache() {
+    cache.removeAll()
   }
 
   @MainActor

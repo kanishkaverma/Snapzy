@@ -841,10 +841,12 @@ final class AnnotateExporter {
         return
       }
       let preferBlurred = isBlurredBackgroundEffectActive(effects)
+      let maxPixelSize = max(CGFloat(context.width), CGFloat(context.height), max(size.width, size.height) * 2)
       if let wallpaper = resolveWallpaperImage(
         for: url,
         blurredEffect: effects.blurredBackgroundEffect,
-        preferBlurred: preferBlurred
+        preferBlurred: preferBlurred,
+        maxPixelSize: maxPixelSize
       ) {
         wallpaper.draw(in: rect)
         if preferBlurred {
@@ -853,10 +855,12 @@ final class AnnotateExporter {
       }
 
     case .blurred(let url):
+      let maxPixelSize = max(CGFloat(context.width), CGFloat(context.height), max(size.width, size.height) * 2)
       if let wallpaper = resolveWallpaperImage(
         for: url,
         blurredEffect: effects.blurredBackgroundEffect,
-        preferBlurred: true
+        preferBlurred: true,
+        maxPixelSize: maxPixelSize
       ) {
         wallpaper.draw(in: rect)
         drawBlurredBackgroundTint(effect: effects.blurredBackgroundEffect, in: context, rect: rect)
@@ -892,10 +896,12 @@ final class AnnotateExporter {
   private static func resolveWallpaperImage(
     for url: URL,
     blurredEffect: BlurredBackgroundEffect,
-    preferBlurred: Bool
+    preferBlurred: Bool,
+    maxPixelSize: CGFloat
   ) -> NSImage? {
     let image = SandboxFileAccessManager.shared.withScopedAccess(to: url) {
-      NSImage(contentsOf: url)
+      SystemWallpaperManager.downsampledImage(from: url, maxPixelSize: maxPixelSize)
+        ?? NSImage(contentsOf: url)
     }
     guard preferBlurred else { return image }
     return makeBlurredBackgroundImage(from: image, effect: blurredEffect)
@@ -919,27 +925,39 @@ final class AnnotateExporter {
     effect: BlurredBackgroundEffect
   ) -> NSImage? {
     guard let image,
-          let tiffData = image.tiffRepresentation,
-          let ciImage = CIImage(data: tiffData) else { return nil }
+          let cgImage = bestCGImage(from: image) else { return nil }
 
-    let blurFilter = CIFilter(name: "CIGaussianBlur")
-    blurFilter?.setValue(ciImage.clampedToExtent(), forKey: kCIInputImageKey)
-    blurFilter?.setValue(effect.blurRadius, forKey: kCIInputRadiusKey)
+    return autoreleasepool {
+      let ciImage = CIImage(cgImage: cgImage)
+      let extent = ciImage.extent.integral
+      guard !extent.isEmpty else { return nil }
 
-    guard let blurredOutput = blurFilter?.outputImage else { return nil }
+      let blurFilter = CIFilter(name: "CIGaussianBlur")
+      blurFilter?.setValue(ciImage.clampedToExtent(), forKey: kCIInputImageKey)
+      blurFilter?.setValue(effect.blurRadius, forKey: kCIInputRadiusKey)
 
-    let colorFilter = CIFilter(name: "CIColorControls")
-    colorFilter?.setValue(blurredOutput, forKey: kCIInputImageKey)
-    colorFilter?.setValue(effect.saturation, forKey: kCIInputSaturationKey)
-    colorFilter?.setValue(effect.brightness, forKey: kCIInputBrightnessKey)
+      guard let blurredOutput = blurFilter?.outputImage else { return nil }
 
-    guard let output = colorFilter?.outputImage else { return nil }
+      let colorFilter = CIFilter(name: "CIColorControls")
+      colorFilter?.setValue(blurredOutput, forKey: kCIInputImageKey)
+      colorFilter?.setValue(effect.saturation, forKey: kCIInputSaturationKey)
+      colorFilter?.setValue(effect.brightness, forKey: kCIInputBrightnessKey)
 
-    let croppedOutput = output.cropped(to: ciImage.extent)
-    let rep = NSCIImageRep(ciImage: croppedOutput)
-    let blurred = NSImage(size: rep.size)
-    blurred.addRepresentation(rep)
-    return blurred
+      guard let output = colorFilter?.outputImage else { return nil }
+
+      let croppedOutput = output.cropped(to: extent)
+      guard let renderedCGImage = BlurEffectRenderer.sharedCIContext.createCGImage(
+        croppedOutput,
+        from: extent
+      ) else {
+        return nil
+      }
+
+      let targetSize = image.size.width > 0 && image.size.height > 0
+        ? image.size
+        : NSSize(width: renderedCGImage.width, height: renderedCGImage.height)
+      return NSImage(cgImage: renderedCGImage, size: targetSize)
+    }
   }
 
   nonisolated private static func destinationOrigin(

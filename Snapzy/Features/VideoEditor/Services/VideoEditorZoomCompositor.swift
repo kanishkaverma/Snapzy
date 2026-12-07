@@ -292,10 +292,13 @@ class ZoomVideoCompositorClass: NSObject, AVVideoCompositing {
   }
 
   private var renderContext: AVVideoCompositionRenderContext?
-  private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+  private nonisolated let ciContext = CIContext(options: [
+    .useSoftwareRenderer: false,
+    .cacheIntermediates: false,
+  ])
   private let queue = DispatchQueue(label: "com.trongduong.snapzy.zoomcompositor")
 
-  // Wallpaper cache to avoid loading from disk on every frame
+  // Wallpaper cache to avoid loading/rescaling on every frame
   private var cachedWallpaperURL: URL?
   private var cachedWallpaperSize: CGSize?
   private var cachedScaledWallpaper: CIImage?
@@ -305,15 +308,27 @@ class ZoomVideoCompositorClass: NSObject, AVVideoCompositing {
   private var cachedBlurredSize: CGSize?
   private var cachedBlurredWallpaper: CIImage?
 
+  // Gradient background cache
+  private var cachedGradientPreset: GradientPreset?
+  private var cachedGradientSize: CGSize?
+  private var cachedGradientImage: CIImage?
+
+  nonisolated deinit {
+    ciContext.clearCaches()
+  }
+
   // MARK: - AVVideoCompositing Protocol
 
   func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {
     queue.sync {
       renderContext = newRenderContext
-      // Clear wallpaper cache if size changed to ensure correct scaling
+      // Clear background caches if size changed to ensure correct scaling
       if cachedWallpaperSize != newRenderContext.size {
         cachedScaledWallpaper = nil
         cachedBlurredWallpaper = nil
+      }
+      if cachedGradientSize != newRenderContext.size {
+        cachedGradientImage = nil
       }
       print("🎥 [Compositor] Render context changed - size: \(newRenderContext.size)")
     }
@@ -321,12 +336,16 @@ class ZoomVideoCompositorClass: NSObject, AVVideoCompositing {
 
   func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
     queue.async { [weak self] in
-      self?.processRequest(request)
+      autoreleasepool {
+        self?.processRequest(request)
+      }
     }
   }
 
   func cancelAllPendingVideoCompositionRequests() {
-    // No pending requests to cancel
+    queue.async { [weak self] in
+      self?.ciContext.clearCaches()
+    }
   }
 
   // MARK: - Frame Processing
@@ -603,67 +622,34 @@ class ZoomVideoCompositorClass: NSObject, AVVideoCompositing {
     return frames
   }
 
-  /// Apply corner radius mask to a CIImage
+  /// Apply corner radius mask to a CIImage purely on GPU (avoids allocating a full-res CPU CGContext per frame).
   private func applyCornerRadius(
     to image: CIImage,
     cornerRadius: CGFloat,
     roundedRect: CGRect,
     canvasSize: CGSize
   ) -> CIImage {
-    let extent = CGRect(origin: .zero, size: canvasSize)
-
-    // Create a rounded rectangle mask using CGContext
-    let maskSize = canvasSize
-    guard let cgContext = CGContext(
-      data: nil,
-      width: Int(maskSize.width),
-      height: Int(maskSize.height),
-      bitsPerComponent: 8,
-      bytesPerRow: Int(maskSize.width) * 4,
-      space: CGColorSpaceCreateDeviceRGB(),
-      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    ) else {
-      return image
-    }
-
     // Scale corner radius to the displayed video frame, not the whole canvas.
-    let scaleFactor = min(roundedRect.width, roundedRect.height) / min(canvasSize.width, canvasSize.height)
+    let scaleFactor = min(roundedRect.width, roundedRect.height) / max(min(canvasSize.width, canvasSize.height), 1)
     let scaledCornerRadius = cornerRadius * scaleFactor
 
     // Clamp corner radius to prevent visual artifacts (max = half of smaller dimension)
     let maxRadius = min(roundedRect.width, roundedRect.height) / 2
     let clampedCornerRadius = min(scaledCornerRadius, maxRadius)
 
-    // Draw white rounded rectangle (mask)
-    cgContext.setFillColor(CGColor.white)
-    let path = CGPath(
-      roundedRect: roundedRect,
-      cornerWidth: clampedCornerRadius,
-      cornerHeight: clampedCornerRadius,
-      transform: nil
-    )
-    cgContext.addPath(path)
-    cgContext.fillPath()
-
-    guard let maskCGImage = cgContext.makeImage() else {
+    guard clampedCornerRadius > 0,
+          let mask = CIFilter(name: "CIRoundedRectangleGenerator", parameters: [
+            "inputExtent": CIVector(cgRect: roundedRect),
+            "inputRadius": clampedCornerRadius,
+            "inputColor": CIColor.white,
+          ])?.outputImage else {
       return image
     }
 
-    let maskImage = CIImage(cgImage: maskCGImage)
-
-    // Use CIBlendWithAlphaMask to apply the rounded corner mask
-    guard let blendFilter = CIFilter(name: "CIBlendWithAlphaMask") else {
-      return image
-    }
-
-    // Create transparent background for masking
-    let transparentBackground = CIImage(color: .clear).cropped(to: extent)
-
-    blendFilter.setValue(image, forKey: kCIInputImageKey)
-    blendFilter.setValue(transparentBackground, forKey: kCIInputBackgroundImageKey)
-    blendFilter.setValue(maskImage, forKey: kCIInputMaskImageKey)
-
-    return blendFilter.outputImage ?? image
+    let extent = CGRect(origin: .zero, size: canvasSize)
+    return image
+      .applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: mask])
+      .cropped(to: extent)
   }
 
   private func placeImageOnCanvas(_ image: CIImage, canvasSize: CGSize, fittedRect: CGRect) -> CIImage {
@@ -691,6 +677,11 @@ class ZoomVideoCompositorClass: NSObject, AVVideoCompositing {
       return CIImage(color: .clear).cropped(to: rect)
 
     case .gradient(let preset):
+      if let cached = cachedGradientImage,
+         cachedGradientPreset == preset,
+         cachedGradientSize == size {
+        return cached
+      }
       // Create gradient using CILinearGradient filter
       guard let filter = CIFilter(name: "CILinearGradient") else {
         return CIImage(color: .black).cropped(to: rect)
@@ -704,7 +695,14 @@ class ZoomVideoCompositorClass: NSObject, AVVideoCompositing {
       filter.setValue(color0, forKey: "inputColor0")
       filter.setValue(color1, forKey: "inputColor1")
 
-      return filter.outputImage?.cropped(to: rect) ?? CIImage(color: .black).cropped(to: rect)
+      let gradient = filter.outputImage?.cropped(to: rect) ?? CIImage(color: .black).cropped(to: rect)
+      let materialized = ciContext.createCGImage(gradient, from: rect)
+        .map { CIImage(cgImage: $0).transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY)) }
+        ?? gradient
+      cachedGradientPreset = preset
+      cachedGradientSize = size
+      cachedGradientImage = materialized
+      return materialized
 
     case .solidColor(let color):
       let ciColor = CIColor(color: NSColor(color)) ?? CIColor.white
@@ -718,18 +716,21 @@ class ZoomVideoCompositorClass: NSObject, AVVideoCompositing {
         return cached
       }
 
-      // Load and cache the wallpaper
+      // Load, materialize once (avoids re-scaling full wallpaper every frame), and cache
       guard let image = loadWallpaperImage(from: url) else {
         return CIImage(color: .black).cropped(to: rect)
       }
       let scaled = scaleToFill(image: image, targetSize: size)
+      let materialized = ciContext.createCGImage(scaled, from: rect)
+        .map { CIImage(cgImage: $0).transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY)) }
+        ?? scaled
 
       // Store in cache
       cachedWallpaperURL = url
       cachedWallpaperSize = size
-      cachedScaledWallpaper = scaled
+      cachedScaledWallpaper = materialized
 
-      return scaled
+      return materialized
 
     case .blurred(let url):
       // Check if we have a cached version for this URL and size

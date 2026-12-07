@@ -47,6 +47,7 @@ final class DragHandleNSView: NSView {
   private var fallbackGenerationSequence: UInt64 = 0
   private var activeDragFallbackFileURL: URL?
   private var shouldRetainGeneratedFallbackFile = false
+  private var hoverTrackingArea: NSTrackingArea?
 
   /// Dedicated queue for file writes on drop (off main thread)
   private static let writeQueue = OperationQueue()
@@ -70,12 +71,40 @@ final class DragHandleNSView: NSView {
 
   override var acceptsFirstResponder: Bool { false }
 
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let hoverTrackingArea {
+      removeTrackingArea(hoverTrackingArea)
+    }
+    let trackingArea = NSTrackingArea(
+      rect: bounds,
+      options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+      owner: self,
+      userInfo: nil
+    )
+    addTrackingArea(trackingArea)
+    hoverTrackingArea = trackingArea
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    super.mouseEntered(with: event)
+    // Pre-warm rendered fallback off-main only when the user actually approaches the drag handle.
+    scheduleFallbackPreparationIfNeeded()
+  }
+
   func updateState(_ newState: AnnotateState) {
     state = newState
     let nextSignature = DragFallbackSignature(state: newState)
     guard nextSignature != currentFallbackSignature else { return }
     currentFallbackSignature = nextSignature
-    scheduleFallbackPreparationIfNeeded()
+    // Defer full-res render + PNG encode until hover (`mouseEntered`) or drag start (`mouseDown`)
+    // instead of re-rendering and encoding on every edit or Combine window open.
+    fallbackGenerationSequence &+= 1
+    cancelFallbackPreparationTask()
+    if !isDragging {
+      cleanupGeneratedFallbackFileIfNeeded()
+      state.setDragToAppPreparationState(newState.hasImage ? .ready : .unavailable)
+    }
   }
 
   // MARK: - Mouse Down → Start Drag Instantly
@@ -165,9 +194,6 @@ extension DragHandleNSView: NSDraggingSource {
       shouldRetainGeneratedFallbackFile = true
     }
     activeDragFallbackFileURL = nil
-    if !success {
-      scheduleFallbackPreparationIfNeeded()
-    }
     let sourceWindow = draggingWindow
     draggingWindow = nil
     print("[AnnotateDrag] Drag ended — success=\(success), op=\(operation.rawValue)")
@@ -367,15 +393,67 @@ extension DragHandleNSView {
       return
     }
 
+    if preparedFallbackSignature == signature, generatedFallbackFileURL != nil {
+      state.setDragToAppPreparationState(.ready)
+      return
+    }
+
+    guard let renderSnapshot = state.makeRenderSnapshot() else {
+      state.setDragToAppPreparationState(.unavailable)
+      return
+    }
+    let ext = Self.preferredFormatExtension()
+    let baseName = state.sourceURL?.deletingPathExtension().lastPathComponent ?? "annotated_image"
+    let rootDirectory = Self.dragFallbackRootDirectory()
+
     state.setDragToAppPreparationState(.preparing)
     fallbackPreparationTask = Task(priority: .utility) { @MainActor [weak self] in
-      await Task.yield()
+      // Render and encode completely off the main thread so hovering the drag pill never hitches UI.
+      let preparedURL: URL? = await Task.detached(priority: .utility) {
+        guard let image = await AnnotateExporter.renderFinalImage(snapshot: renderSnapshot) else {
+          return nil
+        }
+        guard let data = AnnotateExporter.imageData(from: image, for: ext) else {
+          return nil
+        }
+        let sessionDirectory = rootDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let fileURL = sessionDirectory.appendingPathComponent("\(baseName)_annotated.\(ext)")
+        do {
+          try FileManager.default.createDirectory(at: sessionDirectory, withIntermediateDirectories: true)
+          try data.write(to: fileURL, options: .atomic)
+          return fileURL
+        } catch {
+          try? FileManager.default.removeItem(at: sessionDirectory)
+          return nil
+        }
+      }.value
 
-      guard let self,
-            !Task.isCancelled,
+      guard let self else {
+        if let preparedURL {
+          try? FileManager.default.removeItem(at: preparedURL.deletingLastPathComponent())
+        }
+        return
+      }
+      guard !Task.isCancelled,
             self.fallbackGenerationSequence == generation,
-            self.currentFallbackSignature == signature else { return }
-      _ = self.prepareConcreteFallbackFileIfNeeded(for: signature)
+            self.currentFallbackSignature == signature else {
+        if let preparedURL {
+          try? FileManager.default.removeItem(at: preparedURL.deletingLastPathComponent())
+        }
+        return
+      }
+
+      if let preparedURL {
+        let previousFallbackFileURL = self.generatedFallbackFileURL
+        self.generatedFallbackFileURL = preparedURL
+        self.preparedFallbackSignature = signature
+        self.state.setDragToAppPreparationState(.ready)
+        if let previousFallbackFileURL {
+          try? FileManager.default.removeItem(at: previousFallbackFileURL.deletingLastPathComponent())
+        }
+      } else {
+        self.state.setDragToAppPreparationState(.unavailable)
+      }
     }
   }
 

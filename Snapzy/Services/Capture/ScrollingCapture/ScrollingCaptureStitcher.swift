@@ -162,15 +162,33 @@ nonisolated final class ScrollingCaptureStitcher: @unchecked Sendable {
       var total = 0.0
       var count = 0
 
-      for rowOffset in stride(from: 0, to: rowCount, by: safeRowStride) {
-        let lhsOffset = (startRow + rowOffset) * bytesPerRow
-        let rhsOffset = (otherStartRow + rowOffset) * other.bytesPerRow
+      pixels.withUnsafeBufferPointer { lhsBuf in
+        other.pixels.withUnsafeBufferPointer { rhsBuf in
+          guard let lhsBase = lhsBuf.baseAddress, let rhsBase = rhsBuf.baseAddress else { return }
+          for rowOffset in stride(from: 0, to: rowCount, by: safeRowStride) {
+            let lhsOffset = (startRow + rowOffset) * bytesPerRow
+            let rhsOffset = (otherStartRow + rowOffset) * other.bytesPerRow
 
-        for x in stride(from: safeStart, to: safeEnd, by: safeColumnStride) {
-          let lhsIndex = lhsOffset + x * 4
-          let rhsIndex = rhsOffset + x * 4
-          total += colorDifference(comparedTo: other, lhsIndex: lhsIndex, rhsIndex: rhsIndex)
-          count += 1
+            for x in stride(from: safeStart, to: safeEnd, by: safeColumnStride) {
+              let lhsIndex = lhsOffset + x * 4
+              let rhsIndex = rhsOffset + x * 4
+              let lr = Int(lhsBase[lhsIndex])
+              let lg = Int(lhsBase[lhsIndex + 1])
+              let lb = Int(lhsBase[lhsIndex + 2])
+              let rr = Int(rhsBase[rhsIndex])
+              let rg = Int(rhsBase[rhsIndex + 1])
+              let rb = Int(rhsBase[rhsIndex + 2])
+              let dr = abs(lr - rr)
+              let dg = abs(lg - rg)
+              let db = abs(lb - rb)
+              let lhsLuma = lr * 299 + lg * 587 + lb * 114
+              let rhsLuma = rr * 299 + rg * 587 + rb * 114
+              let colorAverage = Double(dr + dg + db) * (1.0 / 3.0)
+              let lumaDifference = Double(abs(lhsLuma - rhsLuma)) * 0.001
+              total += colorAverage * 0.42 + lumaDifference * 0.58
+              count += 1
+            }
+          }
         }
       }
 
@@ -180,16 +198,19 @@ nonisolated final class ScrollingCaptureStitcher: @unchecked Sendable {
     func copyRows(
       startRow: Int,
       rowCount: Int,
-      into destination: inout [UInt8],
+      into destination: UnsafeMutableRawPointer,
       destinationRow: Int
     ) {
       guard rowCount > 0 else { return }
-
-      for localRow in 0..<rowCount {
-        let sourceIndex = (startRow + localRow) * bytesPerRow
-        let destinationIndex = (destinationRow + localRow) * bytesPerRow
-        destination[destinationIndex..<(destinationIndex + bytesPerRow)] =
-          pixels[sourceIndex..<(sourceIndex + bytesPerRow)]
+      let byteCount = rowCount * bytesPerRow
+      let sourceOffset = startRow * bytesPerRow
+      let destinationOffset = destinationRow * bytesPerRow
+      pixels.withUnsafeBytes { srcBuf in
+        guard let srcBase = srcBuf.baseAddress else { return }
+        destination.advanced(by: destinationOffset).copyMemory(
+          from: srcBase.advanced(by: sourceOffset),
+          byteCount: byteCount
+        )
       }
     }
 
@@ -216,20 +237,34 @@ nonisolated final class ScrollingCaptureStitcher: @unchecked Sendable {
 
       let croppedWidth = safeXEnd - safeXStart
       let croppedBytesPerRow = croppedWidth * 4
-      var croppedPixels = [UInt8](repeating: 0, count: safeRowCount * croppedBytesPerRow)
+      var croppedData = Data(count: safeRowCount * croppedBytesPerRow)
 
-      for localRow in 0..<safeRowCount {
-        let sourceIndex = (safeStartRow + localRow) * bytesPerRow + safeXStart * 4
-        let destinationIndex = localRow * croppedBytesPerRow
-        croppedPixels[destinationIndex..<(destinationIndex + croppedBytesPerRow)] =
-          pixels[sourceIndex..<(sourceIndex + croppedBytesPerRow)]
+      pixels.withUnsafeBytes { srcBuf in
+        croppedData.withUnsafeMutableBytes { dstBuf in
+          guard let srcBase = srcBuf.baseAddress, let dstBase = dstBuf.baseAddress else { return }
+          if safeXStart == 0, croppedBytesPerRow == bytesPerRow {
+            dstBase.copyMemory(
+              from: srcBase.advanced(by: safeStartRow * bytesPerRow),
+              byteCount: safeRowCount * bytesPerRow
+            )
+          } else {
+            for localRow in 0..<safeRowCount {
+              let sourceOffset = (safeStartRow + localRow) * bytesPerRow + safeXStart * 4
+              let destinationOffset = localRow * croppedBytesPerRow
+              dstBase.advanced(by: destinationOffset).copyMemory(
+                from: srcBase.advanced(by: sourceOffset),
+                byteCount: croppedBytesPerRow
+              )
+            }
+          }
+        }
       }
 
       return Self.makeCGImage(
         width: croppedWidth,
         height: safeRowCount,
         bytesPerRow: croppedBytesPerRow,
-        pixels: croppedPixels
+        data: croppedData
       )
     }
 
@@ -239,8 +274,16 @@ nonisolated final class ScrollingCaptureStitcher: @unchecked Sendable {
       bytesPerRow: Int,
       pixels: [UInt8]
     ) -> CGImage? {
-      let data = Data(pixels) as CFData
-      guard let provider = CGDataProvider(data: data) else { return nil }
+      makeCGImage(width: width, height: height, bytesPerRow: bytesPerRow, data: Data(pixels))
+    }
+
+    static func makeCGImage(
+      width: Int,
+      height: Int,
+      bytesPerRow: Int,
+      data: Data
+    ) -> CGImage? {
+      guard let provider = CGDataProvider(data: data as CFData) else { return nil }
 
       let bitmapInfo = CGBitmapInfo(rawValue:
         CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
@@ -517,20 +560,32 @@ nonisolated final class ScrollingCaptureStitcher: @unchecked Sendable {
       leadingStaticWidth: inferredLeadingStaticWidth,
       trailingStaticWidth: inferredTrailingStaticWidth
     )
-    let visionAlignmentEstimate = estimateVisionAlignment(
-      previous: lastRaster,
-      current: raster,
-      headerHeight: inferredHeaderHeight,
-      footerHeight: inferredFooterHeight,
-      leadingStaticWidth: inferredLeadingStaticWidth,
-      trailingStaticWidth: inferredTrailingStaticWidth
-    )
+    // Compute Vision alignment lazily: when fastGuidedMatch finds a crystal-clear,
+    // frame-confirmed match (and we don't need a settled partial-step visual prior),
+    // skip the 3 expensive VNTranslationalImageRegistrationRequest passes.
+    var didComputeVision = false
+    var cachedVisionEstimate: VisionAlignmentEstimate?
+    func resolveVisionAlignment() -> VisionAlignmentEstimate? {
+      if !didComputeVision {
+        didComputeVision = true
+        cachedVisionEstimate = estimateVisionAlignment(
+          previous: lastRaster,
+          current: raster,
+          headerHeight: inferredHeaderHeight,
+          footerHeight: inferredFooterHeight,
+          leadingStaticWidth: inferredLeadingStaticWidth,
+          trailingStaticWidth: inferredTrailingStaticWidth
+        )
+      }
+      return cachedVisionEstimate
+    }
+
     // A wheel request is an upper bound at the end of a scroll area. Only a
     // viewport independently verified as settled may use a smaller visual prior.
     let matchingExpectedDelta: Int?
     if allowsSettledPartialStep,
        let expectedDeltaPixels,
-       let estimate = visionAlignmentEstimate,
+       let estimate = resolveVisionAlignment(),
        estimate.agreementCount >= 2,
        estimate.deltaY > 0, estimate.deltaY < expectedDeltaPixels {
       matchingExpectedDelta = estimate.deltaY * ((expectedSignedDeltaPixels ?? 0) < 0 ? -1 : 1)
@@ -559,6 +614,28 @@ nonisolated final class ScrollingCaptureStitcher: @unchecked Sendable {
       visionAlignmentEstimate: nil,
       searchMode: .guided
     )
+
+    let hasUnambiguousFastGuidedMatch: Bool = {
+      guard let m = fastGuidedMatch,
+            m.confirmedByFrames,
+            frameDifference >= 8.5,
+            m.pixelScore < 2.5,
+            m.worstBandScore < 8.0,
+            matcherConfidence(for: m) >= 0.90
+      else { return false }
+      return true
+    }()
+
+    let visionAlignmentEstimate: VisionAlignmentEstimate?
+    if didComputeVision {
+      visionAlignmentEstimate = cachedVisionEstimate
+    } else if hasUnambiguousFastGuidedMatch {
+      visionAlignmentEstimate = nil
+    } else if frameDifference < 0.05, fastGuidedMatch == nil {
+      visionAlignmentEstimate = nil
+    } else {
+      visionAlignmentEstimate = resolveVisionAlignment()
+    }
     let strongVisionMovement = hasStrongVisionMovement(visionAlignmentEstimate)
 
     if
@@ -847,24 +924,29 @@ nonisolated final class ScrollingCaptureStitcher: @unchecked Sendable {
     let height = outputHeight
     guard height > 0 else { return nil }
 
-    var mergedPixels = [UInt8](repeating: 0, count: height * bytesPerRow)
+    // Allocate a single contiguous Data buffer and copy slices directly via memcpy,
+    // avoiding a duplicate [UInt8] -> Data copy (halves peak RAM for tall scrolls).
+    var mergedData = Data(count: height * bytesPerRow)
     var destinationRow = 0
 
-    for slice in renderedSlices {
-      slice.raster.copyRows(
-        startRow: slice.startRow,
-        rowCount: slice.rowCount,
-        into: &mergedPixels,
-        destinationRow: destinationRow
-      )
-      destinationRow += slice.rowCount
+    mergedData.withUnsafeMutableBytes { dstBuf in
+      guard let dstBase = dstBuf.baseAddress else { return }
+      for slice in renderedSlices {
+        slice.raster.copyRows(
+          startRow: slice.startRow,
+          rowCount: slice.rowCount,
+          into: dstBase,
+          destinationRow: destinationRow
+        )
+        destinationRow += slice.rowCount
+      }
     }
 
     cachedMergedImage = RasterImage.makeCGImage(
       width: width,
       height: height,
       bytesPerRow: bytesPerRow,
-      pixels: mergedPixels
+      data: mergedData
     )
     return cachedMergedImage
   }
@@ -903,29 +985,30 @@ nonisolated final class ScrollingCaptureStitcher: @unchecked Sendable {
 
     var destinationRow = 0
     for slice in renderedSlices {
-      guard
-        let sliceImage = slice.raster.makeCroppedCGImage(
-          xStart: 0,
-          xEnd: slice.raster.width,
-          startRow: slice.startRow,
-          rowCount: slice.rowCount
-        )
-      else {
-        destinationRow += slice.rowCount
-        continue
-      }
+      autoreleasepool {
+        guard
+          let sliceImage = slice.raster.makeCroppedCGImage(
+            xStart: 0,
+            xEnd: slice.raster.width,
+            startRow: slice.startRow,
+            rowCount: slice.rowCount
+          )
+        else {
+          return
+        }
 
-      let sourceTop = CGFloat(destinationRow) / CGFloat(max(outputHeight, 1))
-      let sourceBottom = CGFloat(destinationRow + slice.rowCount) / CGFloat(max(outputHeight, 1))
-      let destinationTop = CGFloat(targetHeight) * (1 - sourceTop)
-      let destinationBottom = CGFloat(targetHeight) * (1 - sourceBottom)
-      let destinationRect = CGRect(
-        x: 0,
-        y: destinationBottom,
-        width: CGFloat(targetWidth),
-        height: max(1, destinationTop - destinationBottom)
-      )
-      context.draw(sliceImage, in: destinationRect)
+        let sourceTop = CGFloat(destinationRow) / CGFloat(max(outputHeight, 1))
+        let sourceBottom = CGFloat(destinationRow + slice.rowCount) / CGFloat(max(outputHeight, 1))
+        let destinationTop = CGFloat(targetHeight) * (1 - sourceTop)
+        let destinationBottom = CGFloat(targetHeight) * (1 - sourceBottom)
+        let destinationRect = CGRect(
+          x: 0,
+          y: destinationBottom,
+          width: CGFloat(targetWidth),
+          height: max(1, destinationTop - destinationBottom)
+        )
+        context.draw(sliceImage, in: destinationRect)
+      }
       destinationRow += slice.rowCount
     }
 
@@ -2244,15 +2327,17 @@ nonisolated final class ScrollingCaptureStitcher: @unchecked Sendable {
     var samples: [Int] = []
 
     for region in regions {
-      if let delta = estimateVisionTranslation(
-        previous: previous,
-        current: current,
-        xStart: region.xStart,
-        xEnd: region.xEnd,
-        startRow: region.startRow,
-        rowCount: region.rowCount
-      ) {
-        samples.append(delta)
+      autoreleasepool {
+        if let delta = estimateVisionTranslation(
+          previous: previous,
+          current: current,
+          xStart: region.xStart,
+          xEnd: region.xEnd,
+          startRow: region.startRow,
+          rowCount: region.rowCount
+        ) {
+          samples.append(delta)
+        }
       }
     }
 

@@ -34,12 +34,19 @@ struct CloudUploadRecord: Identifiable, Codable, Equatable, FetchableRecord, Per
     return Date().timeIntervalSince(uploadedAt) > TimeInterval(seconds)
   }
 
-  /// Formatted upload date
-  var formattedDate: String {
+  private nonisolated static let dateFormatterLock = NSLock()
+  private nonisolated(unsafe) static let displayDateFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.dateStyle = .medium
     formatter.timeStyle = .short
-    return formatter.string(from: uploadedAt)
+    return formatter
+  }()
+
+  /// Formatted upload date
+  var formattedDate: String {
+    Self.dateFormatterLock.lock()
+    defer { Self.dateFormatterLock.unlock() }
+    return Self.displayDateFormatter.string(from: uploadedAt)
   }
 
   /// Whether the uploaded file is an image type

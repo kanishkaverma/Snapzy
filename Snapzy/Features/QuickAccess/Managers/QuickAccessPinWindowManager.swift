@@ -304,7 +304,7 @@ private final class QuickAccessPinWindowController {
     contentContainer.layer?.removeAnimation(forKey: Self.flightMotionKey)
     window.isInFlight = false
     if wasLeaving {
-      window.close()
+      teardownClosedWindow()
     } else {
       window.hasShadow = true
       window.setFrame(flight.restingFrame, display: true)
@@ -352,9 +352,17 @@ private final class QuickAccessPinWindowController {
       window.animator().alphaValue = 0
     }, completionHandler: { [weak self] in
       guard let self else { return }
-      self.window.close()
+      self.teardownClosedWindow()
       self.flightLease = nil
     })
+  }
+
+  private func teardownClosedWindow() {
+    window.onEscapeRequested = nil
+    state.onWindowResize = nil
+    contentContainer.subviews.forEach { $0.removeFromSuperview() }
+    window.contentView = nil
+    window.close()
   }
 
   func suspendMouseMonitors() {

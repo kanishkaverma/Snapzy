@@ -54,16 +54,16 @@ struct HistoryCardView: View, Equatable {
   let reservedScrollAxis: QuickAccessDragScrollAxis?
 
   let backgroundStyle: HistoryBackgroundStyle
+  let cloudUploadState: HistoryCloudUploadState?
 
   static func == (lhs: HistoryCardView, rhs: HistoryCardView) -> Bool {
     lhs.record == rhs.record &&
     lhs.isSelected == rhs.isSelected &&
     lhs.reservedScrollAxis == rhs.reservedScrollAxis &&
     lhs.backgroundStyle == rhs.backgroundStyle &&
-    HistoryFloatingManager.shared.cloudUploadState(for: lhs.record) == HistoryFloatingManager.shared.cloudUploadState(for: rhs.record)
+    lhs.cloudUploadState == rhs.cloudUploadState
   }
 
-  @ObservedObject private var manager = HistoryFloatingManager.shared
   @Environment(\.colorScheme) private var colorScheme
   @State private var thumbnailImage: NSImage?
   @State private var isHovering = false
@@ -113,6 +113,7 @@ struct HistoryCardView: View, Equatable {
     }
     .onDisappear {
       isVisible = false
+      thumbnailImage = nil
     }
     .task(id: thumbnailTaskID, priority: .utility) {
       guard isVisible else { return }
@@ -176,7 +177,7 @@ struct HistoryCardView: View, Equatable {
         typeBadge
           .padding(10)
 
-        if let uploadState = manager.cloudUploadState(for: record) {
+        if let uploadState = cloudUploadState {
           HistoryCloudUploadOverlayView(state: uploadState)
         }
 
@@ -294,8 +295,8 @@ struct HistoryCardView: View, Equatable {
   }
 
   private var thumbnailTaskID: String {
-    let id = record.thumbnailPath ?? record.id.uuidString
-    return isVisible ? "\(id)-\(thumbnailReloadToken)" : "hidden-\(record.id.uuidString)"
+    let key = "\(record.id.uuidString)-\(record.fileSize)"
+    return isVisible ? "\(key)-\(thumbnailReloadToken)" : "hidden-\(record.id.uuidString)"
   }
 
   private func matchesHistoryFileChange(_ notification: Notification) -> Bool {

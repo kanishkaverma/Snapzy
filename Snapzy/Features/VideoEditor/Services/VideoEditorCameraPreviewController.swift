@@ -27,7 +27,9 @@ final class VideoEditorCameraPreviewController {
   nonisolated deinit {}
 
   init(url: URL) {
-    let player = AVPlayer(url: url)
+    let item = AVPlayerItem(url: url)
+    item.preferredForwardBufferDuration = 2.0
+    let player = AVPlayer(playerItem: item)
     player.isMuted = true
     player.automaticallyWaitsToMinimizeStalling = false
     player.actionAtItemEnd = .pause
@@ -58,6 +60,11 @@ final class VideoEditorCameraPreviewController {
   func stop() {
     player.pause()
     pending = nil
+  }
+
+  func shutdown() {
+    stop()
+    player.replaceCurrentItem(with: nil)
   }
 
   private func seek(to time: TimeInterval, tolerance: TimeInterval, thenRate rate: Float) {

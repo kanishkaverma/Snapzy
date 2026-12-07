@@ -13,7 +13,15 @@ import SwiftUI
 struct AnimatedGIFView: NSViewRepresentable {
   let url: URL
 
-  func makeNSView(context _: Context) -> NSImageView {
+  final class Coordinator {
+    var loadedURL: URL?
+  }
+
+  func makeCoordinator() -> Coordinator {
+    Coordinator()
+  }
+
+  func makeNSView(context: Context) -> NSImageView {
     let imageView = NSImageView()
     imageView.imageScaling = .scaleProportionallyUpOrDown
     imageView.animates = true
@@ -23,16 +31,25 @@ struct AnimatedGIFView: NSViewRepresentable {
 
     if let image = NSImage(contentsOf: url) {
       imageView.image = image
+      context.coordinator.loadedURL = url
     }
 
     return imageView
   }
 
-  func updateNSView(_ nsView: NSImageView, context _: Context) {
-    // Re-load if URL changes
+  func updateNSView(_ nsView: NSImageView, context: Context) {
+    // Only re-load from disk when the URL actually changes.
+    guard context.coordinator.loadedURL != url else { return }
     if let image = NSImage(contentsOf: url) {
       nsView.image = image
       nsView.animates = true
+      context.coordinator.loadedURL = url
     }
+  }
+
+  static func dismantleNSView(_ nsView: NSImageView, coordinator: Coordinator) {
+    nsView.animates = false
+    nsView.image = nil
+    coordinator.loadedURL = nil
   }
 }

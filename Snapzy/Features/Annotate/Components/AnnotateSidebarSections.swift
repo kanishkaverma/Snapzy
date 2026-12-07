@@ -36,7 +36,7 @@ struct SidebarGradientSection: View {
 
 struct SidebarWallpaperSection: View {
   let state: AnnotateState
-  @StateObject private var wallpaperManager = SystemWallpaperManager.shared
+  @ObservedObject private var wallpaperManager = SystemWallpaperManager.shared
 
   var body: some View {
     VStack(alignment: .leading, spacing: Spacing.sm) {
@@ -188,7 +188,8 @@ struct SidebarBlurredSection: View {
 
   private var previewImage: NSImage? {
     guard let url = state.backgroundStyle.blurredEffectImageURL else { return nil }
-    return state.cachedBackgroundImage(for: url)
+    return SystemWallpaperManager.shared.cachedThumbnail(for: url)
+      ?? state.cachedBackgroundImage(for: url)
   }
 }
 

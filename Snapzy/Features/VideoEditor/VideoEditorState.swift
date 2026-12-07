@@ -8,6 +8,7 @@
 import AppKit
 import AVFoundation
 import Combine
+import CoreImage
 import SwiftUI
 
 // MARK: - Left Sidebar Panel
@@ -1024,6 +1025,7 @@ final class VideoEditorState: ObservableObject {
     restoredSessionData = sessionData
     asset = AVAsset(url: editorAssetURL)
     let item = AVPlayerItem(asset: asset)
+    item.preferredForwardBufferDuration = 2.0
     primaryPlayerItem = item
     player = AVPlayer(playerItem: item)
     previewRateController = VideoEditorPreviewRateController(player: player)
@@ -1581,6 +1583,7 @@ final class VideoEditorState: ObservableObject {
         }
         let item = try await makeSpeedPreviewItem(clips: clipsSnapshot, map: mapSnapshot)
         guard !Task.isCancelled, speedPreviewRevision == revision else { return }
+        item.preferredForwardBufferDuration = 2.0
         speedPreviewItem = item
         speedPreviewIsPreparing = false
         activeItemSource = nil
@@ -1817,7 +1820,14 @@ final class VideoEditorState: ObservableObject {
   private func activateItemIfNeeded(for clip: TimelineClip) {
     guard activeItemSource != clip.source else { return }
 
-    let item = clip.isPrimary ? primaryPlayerItem : AVPlayerItem(asset: clipAsset(for: clip))
+    let item: AVPlayerItem
+    if clip.isPrimary {
+      item = primaryPlayerItem
+    } else {
+      let clipItem = AVPlayerItem(asset: clipAsset(for: clip))
+      clipItem.preferredForwardBufferDuration = 2.0
+      item = clipItem
+    }
     if player.currentItem !== item {
       player.replaceCurrentItem(with: item)
     }
@@ -1988,7 +1998,11 @@ final class VideoEditorState: ObservableObject {
       )
     }
 
-    return FrameExtractionProfile(frameCount: 25, tolerance: .zero, strategyLabel: "default")
+    return FrameExtractionProfile(
+      frameCount: 25,
+      tolerance: CMTime(value: 1, timescale: 15),
+      strategyLabel: "default"
+    )
   }
 
   private func generateFrameThumbnails(
@@ -2017,10 +2031,12 @@ final class VideoEditorState: ObservableObject {
           // with the zoom level.
           var slots: [CGImage?] = Array(repeating: nil, count: safeCount)
           for i in 0 ..< safeCount {
-            let progress = (Double(i) + 0.5) / Double(safeCount)
-            let time = CMTime(seconds: totalSeconds * progress, preferredTimescale: 600)
-            if let cgImage = try? generator.copyCGImage(at: time, actualTime: nil) {
-              slots[i] = cgImage
+            autoreleasepool {
+              let progress = (Double(i) + 0.5) / Double(safeCount)
+              let time = CMTime(seconds: totalSeconds * progress, preferredTimescale: 600)
+              if let cgImage = try? generator.copyCGImage(at: time, actualTime: nil) {
+                slots[i] = cgImage
+              }
             }
           }
 
@@ -4317,6 +4333,39 @@ final class VideoEditorState: ObservableObject {
     speedPreviewBuildTask?.cancel()
   }
 
+  /// Full resource teardown invoked when the editor window closes, ensuring AVPlayer decoders,
+  /// thumbnail/background bitmaps, observers, and GPU caches release immediately.
+  func releaseResourcesForClose() {
+    cancelPendingPerformanceWork()
+    previewRateController?.invalidate()
+    if let observer = timeObserver {
+      player.removeTimeObserver(observer)
+      timeObserver = nil
+    }
+    if let observer = endObserver {
+      NotificationCenter.default.removeObserver(observer)
+      endObserver = nil
+    }
+    cancellables.removeAll()
+    player.pause()
+    player.replaceCurrentItem(with: nil)
+    speedPreviewItem = nil
+    cameraPreview?.shutdown()
+    cameraPreview = nil
+    frameThumbnails.removeAll()
+    clipThumbnailCache.clearAll()
+    cachedBackgroundImage = nil
+    cachedBlurredImage = nil
+    loadingBackgroundURL = nil
+    cursorSprites = .empty
+    autoFocusPaths.removeAll()
+    mappedAutoFocusPaths.removeAll()
+    autoFocusPathInputs.removeAll()
+    undoStack.removeAll()
+    redoStack.removeAll()
+    Self.clearSharedCaches()
+  }
+
   /// The current style's images are in place (for `.blurred`, the blur too).
   private var hasCachedBackgroundForStyle: Bool {
     guard cachedBackgroundImage != nil else { return false }
@@ -4324,7 +4373,14 @@ final class VideoEditorState: ObservableObject {
     return true
   }
 
-  private nonisolated static let blurContext = CIContext(options: [.useSoftwareRenderer: false])
+  private nonisolated static let blurContext = CIContext(options: [
+    .useSoftwareRenderer: false,
+    .cacheIntermediates: false,
+  ])
+
+  nonisolated static func clearSharedCaches() {
+    blurContext.clearCaches()
+  }
 
   /// Gaussian blur rendered once into a bitmap. The old path TIFF-encoded the wallpaper on
   /// the main thread and returned a lazy `NSCIImageRep`, so the full-resolution blur ran

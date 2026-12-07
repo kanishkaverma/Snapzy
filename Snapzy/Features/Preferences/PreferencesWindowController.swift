@@ -150,6 +150,13 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
       closingWindow.delegate = nil
       self.themeObserver = nil
       self.window = nil
+      PreferencesSidebarView.clearSearchCache()
+      PreferencesAppIconImage.clearCache()
+      PaintedSkyBackdrop.clearCache()
+      CaptureSettingsPreview.clearCache()
+      AnnotateSettingsPreview.clearCache()
+      QuickAccessSettingsPreviewThumbnail.clearCache()
+      DatabaseManager.releaseSharedMemory()
     }
   }
 }

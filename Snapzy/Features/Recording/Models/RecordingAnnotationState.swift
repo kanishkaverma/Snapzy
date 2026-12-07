@@ -56,10 +56,15 @@ final class RecordingAnnotationState: ObservableObject {
       }
     }
   }
-  @Published var toolClearModes: [AnnotationToolType: AnnotationClearMode] = [:]
+  @Published var toolClearModes: [AnnotationToolType: AnnotationClearMode] = [:] {
+    didSet {
+      syncCleanupTimerState()
+    }
+  }
   @Published var isShortcutModeActive: Bool = false
 
   private var cleanupTimer: Timer?
+  private var isCleanupTimerEnabled = false
 
   static let availableTools: [AnnotationToolType] = [
     .selection, .rectangle, .oval, .arrow, .line, .pencil, .highlighter,
@@ -107,42 +112,73 @@ final class RecordingAnnotationState: ObservableObject {
     )
     annotations.append(entry)
     enforceCountLimit(for: tool)
+    syncCleanupTimerState()
   }
 
   func clearAll() {
+    guard !annotations.isEmpty || selectedAnnotationId != nil else { return }
     annotations.removeAll()
     selectedAnnotationId = nil
+    syncCleanupTimerState()
   }
 
   func deleteSelected() {
     guard let selectedId = selectedAnnotationId else { return }
     annotations.removeAll { $0.id == selectedId }
     selectedAnnotationId = nil
+    syncCleanupTimerState()
   }
 
   // MARK: - Cleanup Timer
 
   func startCleanupTimer() {
-    cleanupTimer?.invalidate()
-    cleanupTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated {
-        self?.removeExpired()
-      }
-    }
+    isCleanupTimerEnabled = true
+    syncCleanupTimerState()
   }
 
   func stopCleanupTimer() {
+    isCleanupTimerEnabled = false
     cleanupTimer?.invalidate()
     cleanupTimer = nil
   }
 
   // MARK: - Private Cleanup
 
+  private var hasTimeBasedAnnotations: Bool {
+    annotations.contains { entry in
+      if case .timeBased = clearMode(for: entry.createdByTool) {
+        return true
+      }
+      return false
+    }
+  }
+
+  private func syncCleanupTimerState() {
+    guard isCleanupTimerEnabled, hasTimeBasedAnnotations else {
+      cleanupTimer?.invalidate()
+      cleanupTimer = nil
+      return
+    }
+    guard cleanupTimer == nil else { return }
+    let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.removeExpired()
+      }
+    }
+    timer.tolerance = 0.05
+    cleanupTimer = timer
+  }
+
   private func removeExpired() {
+    guard !annotations.isEmpty else {
+      syncCleanupTimerState()
+      return
+    }
+
     let now = Date()
     var changed = false
 
-    annotations = annotations.compactMap { entry in
+    let updated: [RecordingAnnotationEntry] = annotations.compactMap { entry in
       let mode = clearMode(for: entry.createdByTool)
       guard case .timeBased(let seconds) = mode else { return entry }
 
@@ -162,7 +198,8 @@ final class RecordingAnnotationState: ObservableObject {
     }
 
     if changed {
-      objectWillChange.send()
+      annotations = updated
+      syncCleanupTimerState()
     }
   }
 

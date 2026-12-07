@@ -201,10 +201,17 @@ final class HistoryFloatingPanelController {
       }
       panel.animator().alphaValue = 0
     }, completionHandler: { [weak self] in
-      panel.close()
       MainActor.assumeIsolated {
+        self?.containerView?.teardown()
+        panel.onDidResignKey = nil
+        panel.contentView = nil
+        panel.close()
+        self?.containerView = nil
         self?.panel = nil
         self?.state = .hidden
+        if self?.pendingPresentation == nil {
+          HistoryThumbnailGenerator.shared.trimMemoryCache()
+        }
         self?.resumePendingPresentationIfNeeded()
       }
     })
@@ -345,6 +352,14 @@ private final class HistoryFloatingContainerView: NSVisualEffectView {
     if let defaultsObserver {
       NotificationCenter.default.removeObserver(defaultsObserver)
     }
+  }
+
+  func teardown() {
+    if let defaultsObserver {
+      NotificationCenter.default.removeObserver(defaultsObserver)
+      self.defaultsObserver = nil
+    }
+    subviews.forEach { $0.removeFromSuperview() }
   }
 
   override func viewDidChangeEffectiveAppearance() {

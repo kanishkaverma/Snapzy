@@ -448,7 +448,7 @@ final class S3CloudProvider: CloudProvider {
       let delegate = UploadProgressDelegate(progress: progress) { result in
         continuation.resume(with: result)
       }
-      let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+      let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
       let task = session.uploadTask(with: request, from: data)
       delegate.task = task
       task.resume()

@@ -13,7 +13,17 @@ final class LogCleanupScheduler {
   static let retentionDaysRange = 1...30
 
   private let cleanupInterval: TimeInterval = 30 * 60 // 30 minutes
+  private let cleanupTolerance: TimeInterval = 5 * 60 // Allow macOS timer coalescing / App Nap
   private var timer: Timer?
+
+  private nonisolated static let dateFormatterLock = NSLock()
+  private nonisolated static let logFileDateFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.dateFormat = "yyyy-MM-dd"
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.isLenient = false
+    return formatter
+  }()
 
   private init() {}
 
@@ -27,19 +37,23 @@ final class LogCleanupScheduler {
   // MARK: - Scheduling
 
   func start() {
-    // Run immediately on launch
-    performCleanup()
+    // Defer initial cleanup slightly so cold launch I/O stays lean
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 4.0) { [weak self] in
+      self?.deleteOldFiles()
+    }
 
-    // Schedule periodic cleanup
+    // Schedule periodic cleanup with generous tolerance for timer coalescing
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
       self.timer?.invalidate()
-      self.timer = Timer.scheduledTimer(
+      let timer = Timer.scheduledTimer(
         withTimeInterval: self.cleanupInterval,
         repeats: true
       ) { [weak self] _ in
         self?.performCleanup()
       }
+      timer.tolerance = self.cleanupTolerance
+      self.timer = timer
     }
   }
 
@@ -112,11 +126,9 @@ final class LogCleanupScheduler {
     guard start < end else { return nil }
 
     let dateString = String(fileName[start..<end])
-    let formatter = DateFormatter()
-    formatter.dateFormat = "yyyy-MM-dd"
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = Calendar.current.timeZone
-    formatter.isLenient = false
-    return formatter.date(from: dateString).map { Calendar.current.startOfDay(for: $0) }
+    Self.dateFormatterLock.lock()
+    defer { Self.dateFormatterLock.unlock() }
+    Self.logFileDateFormatter.timeZone = Calendar.current.timeZone
+    return Self.logFileDateFormatter.date(from: dateString).map { Calendar.current.startOfDay(for: $0) }
   }
 }

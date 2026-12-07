@@ -246,8 +246,20 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
 
   func windowWillClose(_: Notification) {
     state?.agentIfLoaded?.stop()
-    state?.cancelPendingPerformanceWork()
+    state?.releaseResourcesForClose()
+    documentEditedCancellable = nil
+    if let editorWindow = window as? VideoEditorWindow {
+      editorWindow.teardown()
+    }
     window?.alphaValue = 0
+    window?.contentView = nil
+    window?.delegate = nil
+    state = nil
+    sessionData = nil
+    sourceFileAccess?.stop()
+    sourceFileAccess = nil
+    originalFileAccess?.stop()
+    originalFileAccess = nil
     if let itemId = quickAccessItemID {
       QuickAccessManager.shared.setWindowOpen(id: itemId, isOpen: false)
     }

@@ -186,7 +186,9 @@ final class ScreenRulerController {
     for window in windows {
       window.overlayView.delegate = nil
       window.overlayView.raster = nil
+      window.contentView?.layer?.contents = nil
       window.orderOut(nil)
+      window.contentView = nil
       window.close()
     }
     windows.removeAll()

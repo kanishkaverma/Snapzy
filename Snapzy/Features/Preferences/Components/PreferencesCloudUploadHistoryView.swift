@@ -71,6 +71,8 @@ final class CloudUploadHistoryWindowController {
 
   func closeWindow() {
     removeEscapeMonitors()
+    window?.orderOut(nil)
+    window?.contentView = nil
     window?.close()
     window = nil
   }

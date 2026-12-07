@@ -984,31 +984,7 @@ final class QuickAccessManager: ObservableObject {
   /// Scale image to thumbnail size (synchronous, no file I/O)
   private func scaleThumbnail(_ image: NSImage, maxSize: CGFloat) -> NSImage {
     PerfSignpost.measure("scaleThumbnailInner") {
-      let originalSize = image.size
-      guard originalSize.width > 0, originalSize.height > 0 else { return image }
-
-      let scale: CGFloat = if originalSize.width > originalSize.height {
-        min(maxSize / originalSize.width, 1.0)
-      } else {
-        min(maxSize / originalSize.height, 1.0)
-      }
-      if scale >= 1.0 { return image }
-
-      let newSize = CGSize(
-        width: originalSize.width * scale,
-        height: originalSize.height * scale
-      )
-      let thumbnail = NSImage(size: newSize)
-      thumbnail.lockFocus()
-      NSGraphicsContext.current?.imageInterpolation = .high
-      image.draw(
-        in: NSRect(origin: .zero, size: newSize),
-        from: NSRect(origin: .zero, size: originalSize),
-        operation: .copy,
-        fraction: 1.0
-      )
-      thumbnail.unlockFocus()
-      return thumbnail
+      Self.cgScaleThumbnail(image, maxSize: maxSize)
     }
   }
 

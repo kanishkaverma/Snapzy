@@ -82,23 +82,29 @@ nonisolated struct VisionTextObservation: Sendable {
 nonisolated enum VisionOCRWorker {
   private static let ciContext = CIContext(options: [.cacheIntermediates: false])
 
+  static func clearCaches() {
+    ciContext.clearCaches()
+  }
+
   /// Runs one text-recognition request on the OCR work queue.
   static func recognizeText(
     in image: CGImage,
     configuration: VisionRecognitionConfiguration
   ) async throws -> [VisionTextObservation] {
     try await OCRWorkQueue.run {
-      let request = VNRecognizeTextRequest()
-      configuration.configure(request)
-      let handler = VNImageRequestHandler(cgImage: image, options: [:])
-      try handler.perform([request])
-      return (request.results ?? []).map { observation in
-        VisionTextObservation(
-          candidates: observation.topCandidates(5).map {
-            VisionTextCandidate(string: $0.string, confidence: $0.confidence)
-          },
-          boundingBox: observation.boundingBox
-        )
+      try autoreleasepool {
+        let request = VNRecognizeTextRequest()
+        configuration.configure(request)
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try handler.perform([request])
+        return (request.results ?? []).map { observation in
+          VisionTextObservation(
+            candidates: observation.topCandidates(5).map {
+              VisionTextCandidate(string: $0.string, confidence: $0.confidence)
+            },
+            boundingBox: observation.boundingBox
+          )
+        }
       }
     }
   }
@@ -128,31 +134,33 @@ nonisolated enum VisionOCRWorker {
   }
 
   static func makeContrastEnhancedImage(from image: CGImage) -> CGImage? {
-    let ciImage = CIImage(cgImage: image)
+    autoreleasepool {
+      let ciImage = CIImage(cgImage: image)
 
-    guard
-      let colorControls = CIFilter(name: "CIColorControls"),
-      let sharpen = CIFilter(name: "CISharpenLuminance")
-    else {
-      return nil
+      guard
+        let colorControls = CIFilter(name: "CIColorControls"),
+        let sharpen = CIFilter(name: "CISharpenLuminance")
+      else {
+        return nil
+      }
+
+      colorControls.setValue(ciImage, forKey: kCIInputImageKey)
+      colorControls.setValue(0, forKey: kCIInputSaturationKey)
+      colorControls.setValue(1.32, forKey: kCIInputContrastKey)
+      colorControls.setValue(0.02, forKey: kCIInputBrightnessKey)
+
+      guard let normalizedImage = colorControls.outputImage?.cropped(to: ciImage.extent) else {
+        return nil
+      }
+
+      sharpen.setValue(normalizedImage, forKey: kCIInputImageKey)
+      sharpen.setValue(0.45, forKey: kCIInputSharpnessKey)
+
+      guard let outputImage = sharpen.outputImage?.cropped(to: ciImage.extent) else {
+        return nil
+      }
+
+      return ciContext.createCGImage(outputImage, from: ciImage.extent)
     }
-
-    colorControls.setValue(ciImage, forKey: kCIInputImageKey)
-    colorControls.setValue(0, forKey: kCIInputSaturationKey)
-    colorControls.setValue(1.32, forKey: kCIInputContrastKey)
-    colorControls.setValue(0.02, forKey: kCIInputBrightnessKey)
-
-    guard let normalizedImage = colorControls.outputImage?.cropped(to: ciImage.extent) else {
-      return nil
-    }
-
-    sharpen.setValue(normalizedImage, forKey: kCIInputImageKey)
-    sharpen.setValue(0.45, forKey: kCIInputSharpnessKey)
-
-    guard let outputImage = sharpen.outputImage?.cropped(to: ciImage.extent) else {
-      return nil
-    }
-
-    return ciContext.createCGImage(outputImage, from: ciImage.extent)
   }
 }

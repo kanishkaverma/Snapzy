@@ -49,6 +49,11 @@ final class VideoEditorClipThumbnailCache: ObservableObject {
     inFlight.remove(url)
   }
 
+  func clearAll() {
+    strips.removeAll()
+    inFlight.removeAll()
+  }
+
   // MARK: - Generation
 
   private nonisolated static func generate(url: URL, count: Int) async -> [NSImage] {

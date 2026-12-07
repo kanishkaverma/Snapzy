@@ -11,6 +11,7 @@
 
 import AppKit
 import Combine
+import ImageIO
 import SwiftUI
 
 // MARK: - Model
@@ -125,7 +126,7 @@ final class AutomationPickerHUD {
   private func show(title: String, thumbnail: URL?, choices: [AutomationPickerChoice]) {
     let model = AutomationPickerModel(title: title, choices: choices)
     self.model = model
-    let image = thumbnail.flatMap { NSImage(contentsOf: $0) }
+    let image = thumbnail.flatMap { Self.loadThumbnail(from: $0, maxPixelSize: 64) }
     let view = AutomationPickerView(model: model, thumbnail: image) { [weak self] outcome in
       self?.resolve(outcome)
     }
@@ -218,12 +219,32 @@ final class AutomationPickerHUD {
     if let panel {
       panel.onResignKey = nil
       panel.orderOut(nil)
+      panel.contentView = nil
+      panel.close()
     }
     panel = nil
     model = nil
     let continuation = continuation
     self.continuation = nil
     continuation?.resume(returning: choice)
+  }
+
+  /// Downsample directly from disk so opening the picker on a 4K/5K image never decodes a full bitmap.
+  private static func loadThumbnail(from url: URL, maxPixelSize: Int) -> NSImage? {
+    let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+      return nil
+    }
+    let thumbOptions: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceShouldCacheImmediately: true,
+      kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+    ]
+    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+      return nil
+    }
+    return NSImage(cgImage: cgImage, size: NSSize(width: 28, height: 28))
   }
 
   /// Borderless panels can't become key by default; this one must (keyboard).

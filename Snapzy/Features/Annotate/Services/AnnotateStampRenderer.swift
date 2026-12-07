@@ -230,6 +230,10 @@ nonisolated enum StampRasterCache {
     return cache
   }()
 
+  static func clearCache() {
+    cache.removeAllObjects()
+  }
+
   private static func cached(_ key: String, make: () -> CGImage?) -> CGImage? {
     if let box = cache.object(forKey: key as NSString) { return box.image }
     guard let image = make() else { return nil }

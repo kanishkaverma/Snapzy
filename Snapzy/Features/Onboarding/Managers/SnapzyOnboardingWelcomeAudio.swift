@@ -245,6 +245,17 @@ final class SnapzyOnboardingWelcomeAudio {
     fadingPlayers[id] = (player: player, task: fadeTask)
   }
 
+  /// Releases synthesized WAV Data caches after onboarding closes (in-flight finale cues finish cleanly).
+  func purgeCaches() {
+    prewarmTask?.cancel()
+    prewarmTask = nil
+    synthesisTask?.cancel()
+    synthesisTask = nil
+    cachedFullScoreWAV = nil
+    cachedReducedScoreWAV = nil
+    cachedCueWAVs.removeAll()
+  }
+
   // MARK: - Playback Helpers
 
   private func startAmbientPlayer(with data: Data, volume: Float) {

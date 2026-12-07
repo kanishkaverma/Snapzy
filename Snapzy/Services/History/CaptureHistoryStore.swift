@@ -32,6 +32,8 @@ final class CaptureHistoryStore: ObservableObject {
 
   private var dbPool: DatabasePool?
   private var cancellable: AnyDatabaseCancellable?
+  private var pendingThumbnailPathUpdates: [UUID: String?] = [:]
+  private var thumbnailPathFlushTask: Task<Void, Never>?
 
   private init() {
     do {
@@ -289,6 +291,50 @@ final class CaptureHistoryStore: ObservableObject {
       logger.error("Failed to remove all records: \(error.localizedDescription)")
       DiagnosticLogger.shared.logError(.history, error, "Capture history remove all failed")
       return false
+    }
+  }
+
+  /// Coalesce burst thumbnail path updates (e.g. while scrolling History) into one off-main
+  /// SQLite transaction so ValueObservation does not re-fetch and re-filter once per card.
+  func enqueueThumbnailPathUpdate(id: UUID, path: String?) {
+    pendingThumbnailPathUpdates[id] = path
+    thumbnailPathFlushTask?.cancel()
+    thumbnailPathFlushTask = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 400_000_000)
+      guard !Task.isCancelled, let self else { return }
+      self.flushPendingThumbnailPathUpdates()
+    }
+  }
+
+  private func flushPendingThumbnailPathUpdates() {
+    guard !pendingThumbnailPathUpdates.isEmpty else { return }
+    let batch = pendingThumbnailPathUpdates
+    pendingThumbnailPathUpdates.removeAll()
+    thumbnailPathFlushTask = nil
+
+    guard let dbPool = requireDatabase(for: "batch update capture history thumbnail paths") else { return }
+    Task.detached(priority: .utility) {
+      do {
+        try await dbPool.write { db in
+          for (id, path) in batch {
+            if var record = try CaptureHistoryRecord.fetchOne(db, id: id),
+               record.thumbnailPath != path {
+              record.thumbnailPath = path
+              try record.update(db)
+            }
+          }
+        }
+      } catch {
+        await MainActor.run {
+          logger.error("Failed to batch update thumbnail paths: \(error.localizedDescription)")
+          DiagnosticLogger.shared.logError(
+            .history,
+            error,
+            "Capture history batch thumbnail path update failed",
+            context: ["count": "\(batch.count)"]
+          )
+        }
+      }
     }
   }
 

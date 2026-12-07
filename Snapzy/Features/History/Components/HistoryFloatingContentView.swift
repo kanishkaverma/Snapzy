@@ -265,6 +265,7 @@ struct HistoryFloatingContentView: View {
       selectedId: selectedId,
       selectionRevealTrigger: compactSelectionRevealTrigger,
       scrollOffset: $compactScrollOffset,
+      cloudUploadStates: manager.cloudUploadStates,
       onSelect: { record in
         selectRecord(record)
       }
@@ -495,6 +496,7 @@ struct HistoryFloatingContentView: View {
               isFocused: expandedFocusedId == record.id,
               emphasisMode: .focus,
               backgroundStyle: backgroundStyle,
+              cloudUploadState: manager.cloudUploadState(for: record),
               onTap: {
                 selectExpandedRecord(record)
               },

@@ -16,6 +16,11 @@ nonisolated enum AnnotateImageAdjustmentRenderer {
     .name: "Snapzy.ImageAdjustments",
   ])
 
+  /// Release GPU/CPU intermediate caches when no editor windows remain open.
+  static func clearCaches() {
+    context.clearCaches()
+  }
+
   /// Renders `adjustments` over `cgImage`.
   /// - Parameter maxPixelCount: when set and the image is larger, renders a downscaled
   ///   preview whose pixel count fits the budget (live preview on very long captures).

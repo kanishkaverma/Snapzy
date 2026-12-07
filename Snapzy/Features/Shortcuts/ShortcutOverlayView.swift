@@ -25,7 +25,7 @@ struct ShortcutOverlayView: View {
           .opacity(0.22)
 
         ScrollView {
-          VStack(alignment: .leading, spacing: 18) {
+          LazyVStack(alignment: .leading, spacing: 18) {
             ForEach(sections) { section in
               sectionView(section)
             }
@@ -107,7 +107,7 @@ struct ShortcutOverlayView: View {
         .foregroundColor(.secondary)
         .tracking(1.1)
 
-      VStack(spacing: 0) {
+      LazyVStack(spacing: 0) {
         ForEach(Array(section.items.enumerated()), id: \.element.id) { index, item in
           rowView(item)
           if index < section.items.count - 1 {

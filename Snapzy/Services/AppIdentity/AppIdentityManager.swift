@@ -70,10 +70,15 @@ struct AppIdentityHealth: Equatable {
 /// Cheap fingerprint of the bundle on disk. Strict signature validation costs
 /// hundreds of milliseconds, so its result is reused until the executable that
 /// actually carries the signature changes (reinstall, `brew upgrade --cask`).
-nonisolated struct AppBundleSignature: Equatable {
+nonisolated struct AppBundleSignature: Equatable, Codable {
   let path: String
   let modificationTime: TimeInterval
   let size: Int64
+}
+
+private nonisolated struct CachedBundleValidation: Codable {
+  let signature: AppBundleSignature
+  let isValid: Bool
 }
 
 @MainActor
@@ -85,29 +90,127 @@ final class AppIdentityManager: ObservableObject {
     issues: []
   )
 
+  private static let validationCacheKey = "appIdentity.validatedBundleCache"
+
   private var evaluatedSignature: AppBundleSignature?
+  private var pendingValidationSignature: AppBundleSignature?
+  private var validationTask: Task<Void, Never>?
 
   private init() {
-    refresh(force: true)
+    // Perform instant metadata checks synchronously; reuse persisted signature validation
+    // when the executable fingerprint (path, mtime, size) is unchanged, otherwise validate off-main.
+    let bundleURL = Bundle.main.bundleURL.standardizedFileURL
+    let currentSignature = Self.signature(for: bundleURL)
+    var issues = Self.evaluateFast(bundleURL: bundleURL).issues
+
+    #if !DEBUG
+    if let currentSignature,
+       let cached = Self.loadCachedValidation(),
+       cached.signature == currentSignature {
+      if !cached.isValid {
+        issues.append(.invalidBundleSignature)
+      }
+      health = AppIdentityHealth(bundleURL: bundleURL, issues: issues)
+      evaluatedSignature = currentSignature
+      return
+    }
+    #endif
+
+    health = AppIdentityHealth(bundleURL: bundleURL, issues: issues)
+    scheduleInitialValidationIfNeeded()
   }
 
-  /// Re-reads the bundle health. Without `force`, an unchanged bundle is served
-  /// from the previous evaluation instead of re-validating nested code.
-  func refresh(force: Bool = false) {
+  /// Schedules background bundle signature validation once if not yet evaluated for the current binary.
+  func scheduleInitialValidationIfNeeded() {
+    let bundleURL = Bundle.main.bundleURL.standardizedFileURL
+    let signature = Self.signature(for: bundleURL)
+    guard Self.needsRevalidation(previous: evaluatedSignature, current: signature),
+          validationTask == nil else {
+      return
+    }
+    pendingValidationSignature = signature
+    validationTask = Task { [weak self] in
+      await self?.refreshAsync(force: false)
+    }
+  }
+
+  /// Non-blocking bundle health revalidation; runs `SecStaticCodeCheckValidity` off the main thread.
+  func refreshAsync(force: Bool = false) async {
     let bundleURL = Bundle.main.bundleURL.standardizedFileURL
     let signature = Self.signature(for: bundleURL)
     guard force || Self.needsRevalidation(previous: evaluatedSignature, current: signature) else {
+      pendingValidationSignature = nil
+      validationTask = nil
       return
     }
 
+    pendingValidationSignature = signature
     let startedAt = Date()
-    health = Self.evaluate()
+    var issues = Self.evaluateFast(bundleURL: bundleURL).issues
+
+    #if !DEBUG
+    let isSignatureValid = await Task.detached(priority: .utility) {
+      Self.hasValidBundleSignature(bundleURL)
+    }.value
+    if !isSignatureValid {
+      issues.append(.invalidBundleSignature)
+    }
+    if let signature {
+      Self.saveCachedValidation(CachedBundleValidation(signature: signature, isValid: isSignatureValid))
+    }
+    #endif
+
+    health = AppIdentityHealth(bundleURL: bundleURL, issues: issues)
     evaluatedSignature = signature
+    pendingValidationSignature = nil
+    validationTask = nil
     DiagnosticLogger.shared.log(.info, .system, "App identity revalidated", context: [
       "duration_ms": "\(Int(Date().timeIntervalSince(startedAt) * 1000))",
       "forced": "\(force)",
       "issues": "\(health.issues.count)",
     ])
+  }
+
+  /// Re-reads the bundle health. Without `force`, an unchanged bundle (or one already
+  /// validating asynchronously) is served without blocking the main thread.
+  func refresh(force: Bool = false) {
+    let bundleURL = Bundle.main.bundleURL.standardizedFileURL
+    let signature = Self.signature(for: bundleURL)
+    if !force {
+      if !Self.needsRevalidation(previous: evaluatedSignature, current: signature) {
+        return
+      }
+      if validationTask != nil, let signature, pendingValidationSignature == signature {
+        return
+      }
+    }
+
+    let startedAt = Date()
+    let evaluated = Self.evaluate(bundleURL: bundleURL)
+    health = evaluated
+    evaluatedSignature = signature
+    #if !DEBUG
+    if let signature {
+      let isValid = !evaluated.issues.contains(.invalidBundleSignature)
+      Self.saveCachedValidation(CachedBundleValidation(signature: signature, isValid: isValid))
+    }
+    #endif
+    DiagnosticLogger.shared.log(.info, .system, "App identity revalidated", context: [
+      "duration_ms": "\(Int(Date().timeIntervalSince(startedAt) * 1000))",
+      "forced": "\(force)",
+      "issues": "\(health.issues.count)",
+    ])
+  }
+
+  private static func loadCachedValidation() -> CachedBundleValidation? {
+    guard let data = UserDefaults.standard.data(forKey: validationCacheKey) else { return nil }
+    return try? JSONDecoder().decode(CachedBundleValidation.self, from: data)
+  }
+
+  private static func saveCachedValidation(_ cached: CachedBundleValidation) {
+    if let data = try? JSONEncoder().encode(cached) {
+      UserDefaults.standard.set(data, forKey: validationCacheKey)
+    }
   }
 
   nonisolated static func needsRevalidation(
@@ -137,8 +240,9 @@ final class AppIdentityManager: ObservableObject {
     )
   }
 
-  private static func evaluate() -> AppIdentityHealth {
-    let bundleURL = Bundle.main.bundleURL.standardizedFileURL
+  private static func evaluateFast(
+    bundleURL: URL = Bundle.main.bundleURL.standardizedFileURL
+  ) -> AppIdentityHealth {
     var issues: [AppIdentityIssue] = []
     let quarantined = isQuarantined(bundleURL)
 
@@ -164,6 +268,14 @@ final class AppIdentityManager: ObservableObject {
       }
     }
 
+    return AppIdentityHealth(bundleURL: bundleURL, issues: issues)
+  }
+
+  private static func evaluate(
+    bundleURL: URL = Bundle.main.bundleURL.standardizedFileURL
+  ) -> AppIdentityHealth {
+    var issues = evaluateFast(bundleURL: bundleURL).issues
+
     // Skip strict signature validation in debug builds — Xcode uses ad-hoc
     // signing which always fails kSecCSStrictValidate, blocking the entire
     // permission flow during development.
@@ -181,7 +293,7 @@ final class AppIdentityManager: ObservableObject {
     return values?.quarantineProperties != nil
   }
 
-  private static func hasValidBundleSignature(_ bundleURL: URL) -> Bool {
+  private nonisolated static func hasValidBundleSignature(_ bundleURL: URL) -> Bool {
     var staticCode: SecStaticCode?
     let createStatus = SecStaticCodeCreateWithPath(bundleURL as CFURL, SecCSFlags(), &staticCode)
     guard createStatus == errSecSuccess, let staticCode else {

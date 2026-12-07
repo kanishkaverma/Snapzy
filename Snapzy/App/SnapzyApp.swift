@@ -8,6 +8,7 @@
 import AppKit
 import Carbon
 import CoreGraphics
+import Foundation
 import SwiftUI
 
 // MARK: - Notification Names
@@ -19,21 +20,28 @@ extension Notification.Name {
 @main
 struct SnapzyApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-  @ObservedObject private var themeManager = ThemeManager.shared
 
   init() {
     if CommandLine.arguments.contains("--check-screen-capture-granted") {
       let granted = CGPreflightScreenCaptureAccess()
       exit(granted ? 0 : 1)
     }
-    AppIdentityManager.shared.refresh()
   }
 
   var body: some Scene {
-    // Settings Window
+    // Preferences is managed by PreferencesWindowController (which tears down its NSHostingView on close).
+    // Keep an empty Settings scene + appSettings command so ⌘, routes to PreferencesWindowController
+    // instead of keeping a second persistent SwiftUI Settings NSWindow alive off-screen forever.
     Settings {
-      PreferencesView()
-        .preferredColorScheme(themeManager.systemAppearance)
+      EmptyView()
+    }
+    .commands {
+      CommandGroup(replacing: .appSettings) {
+        Button(L10n.Menu.preferences) {
+          AppStatusBarController.shared.openPreferencesWindow()
+        }
+        .keyboardShortcut(",", modifiers: .command)
+      }
     }
   }
 }
@@ -105,7 +113,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       return
     }
 
-    AppIdentityManager.shared.refresh()
+    // Bound default URLCache so URLSession.shared requests don't bloat memory/disk while idle.
+    URLCache.shared = URLCache(
+      memoryCapacity: 2 * 1024 * 1024,
+      diskCapacity: 10 * 1024 * 1024,
+      directory: nil
+    )
 
     guard ensureSandboxOffDataMigrationReadyForLaunch() else {
       return

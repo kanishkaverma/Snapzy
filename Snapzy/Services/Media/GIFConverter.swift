@@ -168,12 +168,17 @@ final class GIFConverter {
         // Map frame to its index by matching requested time
         let requestedSeconds = CMTimeGetSeconds(requestedTime)
         let frameIndex = Int(round(requestedSeconds * Double(options.fps)))
-        let completedCount = writer.resolve(index: frameIndex, image: result == .succeeded ? image : nil)
+        let (completedCount, reportedProgress) = writer.resolve(
+          index: frameIndex,
+          image: result == .succeeded ? image : nil,
+          expectedCount: expectedCount
+        )
 
-        // Report progress on main thread
-        let progress = Double(completedCount) / Double(expectedCount)
-        Task { @MainActor in
-          onProgress(progress * 0.98)  // Reserve the rest for finalization
+        // Throttle progress updates on main thread (~1% increments + completion)
+        if let reportedProgress {
+          Task { @MainActor in
+            onProgress(reportedProgress * 0.98)  // Reserve the rest for finalization
+          }
         }
 
         if completedCount == expectedCount {
@@ -290,6 +295,7 @@ private nonisolated final class GIFFrameWriter: @unchecked Sendable {
   private var sequencer: GIFFrameSequencer<CGImage>
   private var completedCount = 0
   private var _writtenFrames = 0
+  private var lastReportedProgress = -1.0
 
   init(destination: CGImageDestination, sequencer: GIFFrameSequencer<CGImage>) {
     self.destination = destination
@@ -300,12 +306,17 @@ private nonisolated final class GIFFrameWriter: @unchecked Sendable {
     lock.withLock { _writtenFrames }
   }
 
-  /// Returns the number of generator results received so far.
-  func resolve(index: Int, image: CGImage?) -> Int {
+  /// Returns the number of generator results received so far and an optional throttled progress value.
+  func resolve(index: Int, image: CGImage?, expectedCount: Int) -> (completedCount: Int, progressToReport: Double?) {
     lock.withLock {
       completedCount += 1
       write(sequencer.resolve(index: index, frame: image))
-      return completedCount
+      let progress = Double(completedCount) / Double(max(expectedCount, 1))
+      let shouldReport = completedCount == expectedCount || (progress - lastReportedProgress) >= 0.01
+      if shouldReport {
+        lastReportedProgress = progress
+      }
+      return (completedCount, shouldReport ? progress : nil)
     }
   }
 
@@ -317,13 +328,15 @@ private nonisolated final class GIFFrameWriter: @unchecked Sendable {
 
   private func write(_ outputs: [GIFFrameSequencer<CGImage>.Output]) {
     for output in outputs {
-      let frameProperties: [String: Any] = [
-        kCGImagePropertyGIFDictionary as String: [
-          kCGImagePropertyGIFDelayTime as String: output.delay,
-          kCGImagePropertyGIFUnclampedDelayTime as String: output.delay,
+      autoreleasepool {
+        let frameProperties: [String: Any] = [
+          kCGImagePropertyGIFDictionary as String: [
+            kCGImagePropertyGIFDelayTime as String: output.delay,
+            kCGImagePropertyGIFUnclampedDelayTime as String: output.delay,
+          ]
         ]
-      ]
-      CGImageDestinationAddImage(destination, output.frame, frameProperties as CFDictionary)
+        CGImageDestinationAddImage(destination, output.frame, frameProperties as CFDictionary)
+      }
       _writtenFrames += 1
     }
   }

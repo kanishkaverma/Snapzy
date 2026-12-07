@@ -283,16 +283,28 @@ struct AutomationClipboardImage: Sendable {
       guard CGImageDestinationFinalize(destination) else { return nil }
       png = output as Data
     }
-    let formatter = DateFormatter()
-    formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-    formatter.locale = Locale(identifier: "en_US_POSIX")
     do {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      let url = directory.appendingPathComponent("Snapzy_Clipboard_\(formatter.string(from: Date()))_\(UUID().uuidString.prefix(6)).png")
+      let timestamp = Self.formattedTimestamp(for: Date())
+      let url = directory.appendingPathComponent("Snapzy_Clipboard_\(timestamp)_\(UUID().uuidString.prefix(6)).png")
       try png.write(to: url, options: .atomic)
       return url
     } catch {
       return nil
     }
+  }
+
+  private nonisolated static let timestampFormatterLock = NSLock()
+  private nonisolated(unsafe) static let timestampFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    return formatter
+  }()
+
+  private nonisolated static func formattedTimestamp(for date: Date) -> String {
+    timestampFormatterLock.lock()
+    defer { timestampFormatterLock.unlock() }
+    return timestampFormatter.string(from: date)
   }
 }

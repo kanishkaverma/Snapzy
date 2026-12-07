@@ -8,6 +8,7 @@
 //
 
 import AppKit
+import CoreFoundation
 import Foundation
 
 @MainActor
@@ -50,8 +51,11 @@ final class RecordingCursorAppearanceTracker {
     reset()
     poll()
     let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
-      Task { @MainActor [weak self] in self?.poll() }
+      MainActor.assumeIsolated {
+        self?.poll()
+      }
     }
+    timer.tolerance = Self.pollInterval * 0.2
     self.timer = timer
     RunLoop.main.add(timer, forMode: .common)
     installClickMonitors()
@@ -92,13 +96,15 @@ final class RecordingCursorAppearanceTracker {
   /// Samples the visible cursor now (timer-driven; internal for tests).
   func poll() {
     guard mouseTracker.isRunning, !mouseTracker.isPaused, let time = mouseTracker.elapsedTime else { return }
-    let cursor = cursorProvider()
-    let imageID = cursor.flatMap(imageID(for:))
-    let change = RecordedCursorChange(time: time, imageID: imageID, isHidden: cursor == nil)
-    if let last = appearance.last, last.imageID == change.imageID, last.isHidden == change.isHidden {
-      return
+    autoreleasepool {
+      let cursor = cursorProvider()
+      let imageID = cursor.flatMap(imageID(for:))
+      let change = RecordedCursorChange(time: time, imageID: imageID, isHidden: cursor == nil)
+      if let last = appearance.last, last.imageID == change.imageID, last.isHidden == change.isHidden {
+        return
+      }
+      appearance.append(change)
     }
-    appearance.append(change)
   }
 
   /// Resolves the captured image ID for `cursor` by its pixels, never by object identity:
@@ -153,14 +159,17 @@ final class RecordingCursorAppearanceTracker {
   }
 
   /// Cheap per-poll identity of a cursor's look: raw pixel bytes + geometry + hotspot.
+  /// Hashes the `CFData` byte pointer in place to avoid allocating a Swift `Data` copy 30×/sec.
   private static func fingerprint(of cgImage: CGImage, hotspot: CGPoint) -> Int {
     var hasher = Hasher()
     hasher.combine(cgImage.width)
     hasher.combine(cgImage.height)
     hasher.combine(cgImage.bytesPerRow)
     hasher.combine(cgImage.bitmapInfo.rawValue)
-    if let data = cgImage.dataProvider?.data as Data? {
-      hasher.combine(data)
+    if let cfData = cgImage.dataProvider?.data,
+       let ptr = CFDataGetBytePtr(cfData) {
+      let length = CFDataGetLength(cfData)
+      hasher.combine(bytes: UnsafeRawBufferPointer(start: ptr, count: length))
     }
     hasher.combine(hotspot.x)
     hasher.combine(hotspot.y)

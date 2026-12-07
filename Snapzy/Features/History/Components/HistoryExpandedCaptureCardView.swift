@@ -18,6 +18,7 @@ struct HistoryExpandedCaptureCardView: View, Equatable {
   let isFocused: Bool
   let emphasisMode: HistoryExpandedCardEmphasisMode
   let backgroundStyle: HistoryBackgroundStyle
+  let cloudUploadState: HistoryCloudUploadState?
   let onTap: () -> Void
   let reservedScrollAxis: QuickAccessDragScrollAxis?
 
@@ -28,10 +29,9 @@ struct HistoryExpandedCaptureCardView: View, Equatable {
     lhs.emphasisMode == rhs.emphasisMode &&
     lhs.reservedScrollAxis == rhs.reservedScrollAxis &&
     lhs.backgroundStyle == rhs.backgroundStyle &&
-    HistoryFloatingManager.shared.cloudUploadState(for: lhs.record) == HistoryFloatingManager.shared.cloudUploadState(for: rhs.record)
+    lhs.cloudUploadState == rhs.cloudUploadState
   }
 
-  @ObservedObject private var manager = HistoryFloatingManager.shared
   @Environment(\.colorScheme) private var colorScheme
   @State private var thumbnailImage: NSImage?
   @State private var isHovering = false
@@ -110,6 +110,7 @@ struct HistoryExpandedCaptureCardView: View, Equatable {
     }
     .onDisappear {
       isVisible = false
+      thumbnailImage = nil
     }
     .task(id: thumbnailTaskID, priority: .utility) {
       guard isVisible else { return }
@@ -169,7 +170,7 @@ struct HistoryExpandedCaptureCardView: View, Equatable {
         }
         .padding(8)
 
-        if let uploadState = manager.cloudUploadState(for: record) {
+        if let uploadState = cloudUploadState {
           HistoryCloudUploadOverlayView(state: uploadState)
         }
 
@@ -274,8 +275,8 @@ struct HistoryExpandedCaptureCardView: View, Equatable {
   }
 
   private var thumbnailTaskID: String {
-    let id = record.thumbnailPath ?? record.id.uuidString
-    return isVisible ? "\(id)-\(thumbnailReloadToken)" : "hidden-\(record.id.uuidString)"
+    let key = "\(record.id.uuidString)-\(record.fileSize)"
+    return isVisible ? "\(key)-\(thumbnailReloadToken)" : "hidden-\(record.id.uuidString)"
   }
 
   private func matchesHistoryFileChange(_ notification: Notification) -> Bool {

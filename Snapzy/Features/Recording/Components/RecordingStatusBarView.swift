@@ -61,9 +61,27 @@ private struct RecordingToolbarAnchorReporter: NSViewRepresentable {
   }
 }
 
+/// Isolates high-frequency audio level observations to the waveform background so
+/// `RecordingStatusBarView` does not re-evaluate its controls and Liquid Glass chrome on every tick.
+private struct RecordingStatusBarWaveformHost: View {
+  @ObservedObject var audioLevelMeter: RecordingAudioLevelMeter
+  let isActive: Bool
+  let isPaused: Bool
+
+  var body: some View {
+    RecordingWaveformView(
+      level: audioLevelMeter.level,
+      isActive: isActive
+    )
+    .opacity(isPaused ? 0.35 : 1.0)
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+  }
+}
+
 struct RecordingStatusBarView: View {
   @ObservedObject var recorder: ScreenRecordingManager
-  @ObservedObject var audioLevelMeter: RecordingAudioLevelMeter
+  let audioLevelMeter: RecordingAudioLevelMeter
   @ObservedObject var annotationState: RecordingAnnotationState
   @ObservedObject var state: RecordingToolbarState
   let onDelete: () -> Void
@@ -182,15 +200,13 @@ struct RecordingStatusBarView: View {
     .liquidGlassGroup(spacing: ToolbarConstants.itemSpacing)
     .background {
       // Hidden entirely (not just faded) when no mic audio is captured so the
-      // TimelineView animation stops too.
+      // TimelineView animation and audioLevelMeter observation stop too.
       if shouldShowWaveform {
-        RecordingWaveformView(
-          level: audioLevelMeter.level,
-          isActive: recorder.isRecording && !recorder.isPaused
+        RecordingStatusBarWaveformHost(
+          audioLevelMeter: audioLevelMeter,
+          isActive: recorder.isRecording && !recorder.isPaused,
+          isPaused: recorder.isPaused
         )
-        .opacity(recorder.isPaused ? 0.35 : 1.0)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
       }
     }
     .accessibilityElement(children: .contain)

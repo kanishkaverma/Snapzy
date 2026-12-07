@@ -227,6 +227,8 @@ final class SplashWindowController: NSObject, NSWindowDelegate {
       window.animator().alphaValue = 0
     }, completionHandler: { [weak self] in
       window.orderOut(nil)
+      window.contentView = nil
+      window.delegate = nil
       window.close()
       MainActor.assumeIsolated {
         self?.splashWindow = nil
@@ -243,6 +245,8 @@ final class SplashWindowController: NSObject, NSWindowDelegate {
   nonisolated func windowWillClose(_ notification: Notification) {
     MainActor.assumeIsolated {
       let closingWindow = notification.object as? NSWindow
+      closingWindow?.contentView = nil
+      closingWindow?.delegate = nil
       self.splashWindow = nil
       NSApp.revertActivationPolicyToAccessoryIfNeeded(excluding: closingWindow)
       DiagnosticLogger.shared.log(.debug, .ui, "Splash window closed")

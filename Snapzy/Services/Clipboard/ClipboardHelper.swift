@@ -66,12 +66,9 @@ enum ClipboardHelper {
     guard let data = bitmap.representation(using: .png, properties: [:]) else { return nil }
     do {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      let formatter = DateFormatter()
-      formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-      formatter.locale = Locale(identifier: "en_US_POSIX")
       let url = CaptureOutputNaming.makeUniqueFileURL(
         in: directory,
-        baseName: "Snapzy_Clipboard_\(formatter.string(from: date))",
+        baseName: "Snapzy_Clipboard_\(formattedClipboardTimestamp(for: date))",
         fileExtension: "png"
       )
       try data.write(to: url, options: .atomic)
@@ -80,6 +77,20 @@ enum ClipboardHelper {
       DiagnosticLogger.shared.logError(.clipboard, error, "Clipboard image write failed")
       return nil
     }
+  }
+
+  private nonisolated static let timestampFormatterLock = NSLock()
+  private nonisolated(unsafe) static let timestampFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    return formatter
+  }()
+
+  private nonisolated static func formattedClipboardTimestamp(for date: Date) -> String {
+    timestampFormatterLock.lock()
+    defer { timestampFormatterLock.unlock() }
+    return timestampFormatter.string(from: date)
   }
 
   // MARK: - File-based copy
