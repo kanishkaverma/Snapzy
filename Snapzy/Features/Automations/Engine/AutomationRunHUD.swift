@@ -137,9 +137,16 @@ final class AutomationRunHUDController {
     }
     hideTask = Task { @MainActor [weak self] in
       try? await Task.sleep(nanoseconds: 220_000_000)
-      guard !Task.isCancelled, self?.model.isShown == false else { return }
+      guard !Task.isCancelled, let self, self.model.isShown == false else { return }
+      // Tear down both panels and NSHostingView so AutomationRunHUDIndicator's repeatForever stops.
       panel.orderOut(nil)
+      panel.contentView = nil
+      panel.close()
       shadowPanel.orderOut(nil)
+      shadowPanel.contentView = nil
+      shadowPanel.close()
+      if self.panel === panel { self.panel = nil }
+      if self.shadowPanel === shadowPanel { self.shadowPanel = nil }
     }
   }
 

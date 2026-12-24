@@ -6,7 +6,10 @@
 //
 
 import AppKit
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 /// Errors surfaced by `RemoteOCRProvider` with user-facing descriptions.
 enum RemoteOCRError: LocalizedError, Equatable {
@@ -138,7 +141,19 @@ struct RemoteOCRProvider: OCRProvider {
 
   nonisolated private static func jpegData(from image: CGImage) -> Data? {
     autoreleasepool {
-      NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.9])
+      let data = NSMutableData()
+      guard let destination = CGImageDestinationCreateWithData(
+        data as CFMutableData,
+        UTType.jpeg.identifier as CFString,
+        1,
+        nil
+      ) else { return nil }
+      let properties: [CFString: Any] = [
+        kCGImageDestinationLossyCompressionQuality: 0.9
+      ]
+      CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+      guard CGImageDestinationFinalize(destination) else { return nil }
+      return data as Data
     }
   }
 

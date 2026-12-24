@@ -15,6 +15,7 @@ final class AppCoordinator {
   private let environment: AppEnvironment
   private var observers: [NSObjectProtocol] = []
   private var automationShortcutsSubscription: AnyCancellable?
+  private var deferredUpdaterTask: Task<Void, Never>?
 
   init(environment: AppEnvironment) {
     self.environment = environment
@@ -25,7 +26,7 @@ final class AppCoordinator {
   }
 
   func applicationDidFinishLaunching() {
-    AppIdentityManager.shared.refresh()
+    AppIdentityManager.shared.scheduleInitialValidationIfNeeded()
     let didCrash = CrashSentinel.shared.checkAndReset()
     DiagnosticLogger.shared.startSession()
     DiagnosticLogger.shared.log(
@@ -94,9 +95,14 @@ final class AppCoordinator {
 
     AppStatusBarController.shared.setup(
       viewModel: environment.screenCaptureViewModel,
-      updater: UpdaterManager.shared.updater,
       didCrash: didCrash && DiagnosticLogger.shared.isEnabled
     )
+    // Defer Sparkle startup until after cold launch settles; manual checks or Settings still init immediately.
+    deferredUpdaterTask = Task { @MainActor in
+      try? await Task.sleep(for: .seconds(6))
+      guard !Task.isCancelled else { return }
+      _ = UpdaterManager.shared
+    }
     DiagnosticLogger.shared.log(
       .debug,
       .ui,
@@ -105,10 +111,11 @@ final class AppCoordinator {
     )
 
     CLIServer.shared.startIfEnabled()
-    // Shortcuts / Spotlight list automations by name; refresh when they change.
+    // Shortcuts / Spotlight list automations by name; refresh only when they actually change.
     automationShortcutsSubscription = AutomationStore.shared.$automations
       .map { automations in automations.map { [$0.id.uuidString, $0.displayName, "\($0.externalInvocation)", "\($0.isEnabled)"] } }
       .removeDuplicates()
+      .dropFirst()
       .debounce(for: .seconds(1), scheduler: RunLoop.main)
       .sink { _ in AutomationIntentSupport.refreshAppShortcuts() }
 
@@ -121,6 +128,8 @@ final class AppCoordinator {
   }
 
   func applicationWillTerminate() {
+    deferredUpdaterTask?.cancel()
+    deferredUpdaterTask = nil
     AutomationRunLog.shared.flush()
     flushConfigurationSyncBeforeTermination()
     CLIServer.shared.shutdown()
@@ -220,7 +229,9 @@ final class AppCoordinator {
     let coordinator = SnapzyConfigurationSyncCoordinator.shared
     coordinator.start()
 
-    guard autoImportResult.status != .applied else { return }
+    // Skip redundant launch TOML export + disk read + hash when config was just applied or verified unchanged.
+    guard autoImportResult.status != .applied,
+          autoImportResult.status != .skippedUnchanged else { return }
     coordinator.scheduleSync(reason: .appLaunch)
   }
 

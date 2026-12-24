@@ -31,7 +31,7 @@ final class ImgbbCloudProvider: CloudProvider {
   init(
     apiKey: String,
     endpoint: URL = ImgbbCloudProvider.defaultEndpoint,
-    sessionConfiguration: URLSessionConfiguration = .default
+    sessionConfiguration: URLSessionConfiguration = .ephemeral
   ) {
     self.apiKey = apiKey
     self.endpoint = endpoint

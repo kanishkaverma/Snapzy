@@ -25,6 +25,14 @@ final class DiagnosticLogger {
   private var currentDateString: String?
   private var hasWrittenSessionHeader = false
 
+  private nonisolated static let dateFormatterLock = NSLock()
+  private nonisolated static let dayFormatter: DateFormatter = {
+    let fmt = DateFormatter()
+    fmt.dateFormat = "yyyy-MM-dd"
+    fmt.locale = Locale(identifier: "en_US_POSIX")
+    return fmt
+  }()
+
   private init() {}
 
   // MARK: - Public API
@@ -36,8 +44,15 @@ final class DiagnosticLogger {
   /// Start a new session — writes the system context header.
   func startSession() {
     guard isEnabled else { return }
+    let screens = NSScreen.screens
+    let screenInfo = screens.enumerated().map { _, screen in
+      let size = screen.frame.size
+      let scale = screen.backingScaleFactor
+      return "\(Int(size.width))x\(Int(size.height))@\(Int(scale))x"
+    }.joined(separator: ", ")
+    let screenSummary = "\(screens.count) screen\(screens.count == 1 ? "" : "s") (\(screenInfo))"
     writeQueue.async { [weak self] in
-      self?.writeSessionHeader()
+      self?.writeSessionHeader(screenSummary: screenSummary)
     }
   }
 
@@ -119,12 +134,11 @@ final class DiagnosticLogger {
 
   // MARK: - File Management
 
-  private func logDateString(for date: Date) -> String {
-    let fmt = DateFormatter()
-    fmt.dateFormat = "yyyy-MM-dd"
-    fmt.locale = Locale(identifier: "en_US_POSIX")
-    fmt.timeZone = Calendar.current.timeZone
-    return fmt.string(from: date)
+  private nonisolated func logDateString(for date: Date) -> String {
+    Self.dateFormatterLock.lock()
+    defer { Self.dateFormatterLock.unlock() }
+    Self.dayFormatter.timeZone = Calendar.current.timeZone
+    return Self.dayFormatter.string(from: date)
   }
 
   private func logFileName(for date: Date) -> String {
@@ -176,7 +190,7 @@ final class DiagnosticLogger {
     }
   }
 
-  private func writeSessionHeader() {
+  private func writeSessionHeader(screenSummary: String) {
     guard !hasWrittenSessionHeader else { return }
     hasWrittenSessionHeader = true
 
@@ -206,14 +220,6 @@ final class DiagnosticLogger {
 
     // Available disk space
     let diskFree = Self.queryFreeDiskSpace()
-
-    // Screens
-    let screens = NSScreen.screens
-    let screenInfo = screens.enumerated().map { _, screen in
-      let size = screen.frame.size
-      let scale = screen.backingScaleFactor
-      return "\(Int(size.width))x\(Int(size.height))@\(Int(scale))x"
-    }.joined(separator: ", ")
 
     // Thermal state
     let thermalState: String = {
@@ -246,7 +252,7 @@ final class DiagnosticLogger {
       === SESSION START \(timestamp) ===
       \(osString) | Snapzy \(appVersion) (\(buildNumber)) | \(cpuArch)
       \(memoryGB)GB RAM | \(gpuModel) | \(diskFree)
-      \(screens.count) screen\(screens.count == 1 ? "" : "s") (\(screenInfo)) | PID \(pid)
+      \(screenSummary) | PID \(pid)
       Locale: \(locale) | Thermal: \(thermalState) | Sandbox: \(isSandboxed ? "YES" : "NO")
       Previous crash: \(didCrash ? "YES" : "NO")
       ================================================\n

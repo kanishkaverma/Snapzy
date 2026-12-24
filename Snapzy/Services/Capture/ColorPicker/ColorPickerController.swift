@@ -213,6 +213,7 @@ final class ColorPickerController {
       window.overlayView.delegate = nil
       window.overlayView.pixelSource = nil
       window.orderOut(nil)
+      window.contentView = nil
       window.close()
     }
     windows.removeAll()

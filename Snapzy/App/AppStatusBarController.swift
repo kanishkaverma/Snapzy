@@ -64,17 +64,14 @@ final class AppStatusBarController: ObservableObject {
   // MARK: - Public API
 
   /// Setup the status bar item with required dependencies
-  func setup(viewModel: ScreenCaptureViewModel, updater: SPUUpdater, didCrash: Bool = false) {
+  func setup(viewModel: ScreenCaptureViewModel, updater: SPUUpdater? = nil, didCrash: Bool = false) {
     self.viewModel = viewModel
     self.updater = updater
     self.didDetectCrash = didCrash
 
     syncStatusItemVisibility()
-    buildMenu()
     observeRecordingState()
 
-    // Pre-allocate area selection windows for instant activation (<150ms)
-    AreaSelectionController.shared.prepareWindowPool()
     DiagnosticLogger.shared.log(
       .info,
       .ui,
@@ -343,6 +340,25 @@ final class AppStatusBarController: ObservableObject {
 
   // MARK: - State Observation
 
+  private struct StatusItemPreferencesSnapshot: Equatable {
+    let hoverBarVisible: Bool
+    let showTimeOnMenuBar: Bool
+    let iconStyle: MenuBarIconStyle
+    let customIconDate: Date?
+  }
+
+  private var lastStatusItemPreferences: StatusItemPreferencesSnapshot?
+
+  private func currentStatusItemPreferences() -> StatusItemPreferencesSnapshot {
+    let style = menuBarCustomizationStore.iconStyle
+    return StatusItemPreferencesSnapshot(
+      hoverBarVisible: isHoverBarVisible,
+      showTimeOnMenuBar: showsRecordingTimeOnMenuBar,
+      iconStyle: style,
+      customIconDate: style == .custom ? menuBarIconRenderer.customIconModificationDate : nil
+    )
+  }
+
   private func observeRecordingState() {
     recorder.$state
       .receive(on: RunLoop.main)
@@ -359,11 +375,16 @@ final class AppStatusBarController: ObservableObject {
       }
       .store(in: &cancellables)
 
-    // Re-render when recording UI preferences change (e.g. toggled in Settings mid-recording).
+    // Re-render when menu bar icon or recording UI preferences change (e.g. toggled in Settings mid-recording).
+    lastStatusItemPreferences = currentStatusItemPreferences()
     NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
       .receive(on: RunLoop.main)
       .sink { [weak self] _ in
-        self?.scheduleRenderStatusItem()
+        guard let self else { return }
+        let snapshot = self.currentStatusItemPreferences()
+        guard snapshot != self.lastStatusItemPreferences else { return }
+        self.lastStatusItemPreferences = snapshot
+        self.scheduleRenderStatusItem()
       }
       .store(in: &cancellables)
   }

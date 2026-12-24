@@ -7,10 +7,12 @@
 
 import AppKit
 import Combine
+import CoreGraphics
 import CoreImage
 import ImageIO
 import SnapzyMeasureCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Stacking-order commands for selected canvas layers (Arrange).
 nonisolated enum AnnotationArrangeAction: CaseIterable, Sendable {
@@ -182,6 +184,9 @@ final class AnnotateState: ObservableObject {
 
   @Published var sourceImage: NSImage? {
     didSet {
+      if let cache = transformedSourceImageDataCache, cache.image !== sourceImage {
+        transformedSourceImageDataCache = nil
+      }
       invalidateImageAnalysisProfiles()
       imageAdjustmentBaseDidChange()
     }
@@ -1225,32 +1230,92 @@ final class AnnotateState: ObservableObject {
     return makeBlurredBackgroundImage(from: backgroundImage(for: url))
   }
 
-  /// Apply CI filters to an NSImage once, then cache the result for preview/export reuse.
+  /// Apply CI filters to an NSImage once and rasterize to a CGImage-backed NSImage
+  /// so subsequent canvas redraws never re-execute the blur filter graph or allocate TIFF buffers.
   func makeBlurredBackgroundImage(from image: NSImage?) -> NSImage? {
-    guard let image = image,
-          let tiffData = image.tiffRepresentation,
-          let ciImage = CIImage(data: tiffData) else { return nil }
+    guard let image,
+          let cgImage = AnnotateExporter.bestCGImage(from: image) else { return nil }
 
-    let blurFilter = CIFilter(name: "CIGaussianBlur")
-    blurFilter?.setValue(ciImage.clampedToExtent(), forKey: kCIInputImageKey)
-    blurFilter?.setValue(blurredBackgroundEffect.blurRadius, forKey: kCIInputRadiusKey)
+    return autoreleasepool {
+      let maxPreviewBlurDimension: CGFloat = 1024
+      let sourceW = CGFloat(cgImage.width)
+      let sourceH = CGFloat(cgImage.height)
+      let maxDim = max(sourceW, sourceH)
+      let scale = maxDim > maxPreviewBlurDimension ? (maxPreviewBlurDimension / maxDim) : 1.0
 
-    guard let blurredOutput = blurFilter?.outputImage else { return nil }
+      var ciImage = CIImage(cgImage: cgImage)
+      if scale < 1.0 {
+        ciImage = ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+      }
+      let extent = ciImage.extent.integral
+      guard !extent.isEmpty else { return nil }
 
-    let colorFilter = CIFilter(name: "CIColorControls")
-    colorFilter?.setValue(blurredOutput, forKey: kCIInputImageKey)
-    colorFilter?.setValue(blurredBackgroundEffect.saturation, forKey: kCIInputSaturationKey)
-    colorFilter?.setValue(blurredBackgroundEffect.brightness, forKey: kCIInputBrightnessKey)
+      let blurFilter = CIFilter(name: "CIGaussianBlur")
+      blurFilter?.setValue(ciImage.clampedToExtent(), forKey: kCIInputImageKey)
+      blurFilter?.setValue(blurredBackgroundEffect.blurRadius * scale, forKey: kCIInputRadiusKey)
 
-    guard let output = colorFilter?.outputImage else { return nil }
+      guard let blurredOutput = blurFilter?.outputImage else { return nil }
 
-    // Crop to original bounds (blur extends edges)
-    let croppedOutput = output.cropped(to: ciImage.extent)
+      let colorFilter = CIFilter(name: "CIColorControls")
+      colorFilter?.setValue(blurredOutput, forKey: kCIInputImageKey)
+      colorFilter?.setValue(blurredBackgroundEffect.saturation, forKey: kCIInputSaturationKey)
+      colorFilter?.setValue(blurredBackgroundEffect.brightness, forKey: kCIInputBrightnessKey)
 
-    let rep = NSCIImageRep(ciImage: croppedOutput)
-    let blurred = NSImage(size: rep.size)
-    blurred.addRepresentation(rep)
-    return blurred
+      guard let output = colorFilter?.outputImage else { return nil }
+
+      let croppedOutput = output.cropped(to: extent)
+      guard let renderedCGImage = BlurEffectRenderer.sharedCIContext.createCGImage(
+        croppedOutput,
+        from: extent
+      ) else {
+        return nil
+      }
+
+      let targetSize = image.size.width > 0 && image.size.height > 0
+        ? image.size
+        : NSSize(width: renderedCGImage.width, height: renderedCGImage.height)
+      return NSImage(cgImage: renderedCGImage, size: targetSize)
+    }
+  }
+
+  /// Release heavy image buffers, caches, undo snapshots, and background tasks on window close.
+  func releaseTransientCaches() {
+    imageAdjustmentRenderTask?.cancel()
+    imageAdjustmentRenderTask = nil
+    imageAdjustmentPreviewTask?.cancel()
+    imageAdjustmentPreviewTask = nil
+    measureMapperTask?.cancel()
+    measureMapperTask = nil
+    cancelSensitiveRedactionScan()
+    cancelAutoTranslate()
+
+    undoStack.removeAll()
+    redoStack.removeAll()
+    textEditingUndoTransaction = nil
+    canUndo = false
+    canRedo = false
+
+    cachedBackgroundImage = nil
+    cachedBlurredImage = nil
+    cachedBackgroundURL = nil
+    loadingBackgroundURL = nil
+
+    adjustedSourceRender = nil
+    imageAdjustmentPreviewBase = nil
+    imageFilterPresetThumbnails.removeAll()
+    imageFilterPresetThumbnailsBase = nil
+
+    embeddedImageAssets.removeAll()
+    embeddedImageSourceData.removeAll()
+    embeddedImageSourceURLs.removeAll()
+    embeddedImageSnapshotCacheData.removeAll()
+    embeddedImageCGImageCache.removeAll()
+
+    transformedSourceImageDataCache = nil
+    loadedSourceImage = nil
+    cutoutImage = nil
+    sourceImage = nil
+    invalidateImageAnalysisProfiles()
   }
 
   @Published var padding: CGFloat = 0 {
@@ -1819,6 +1884,8 @@ final class AnnotateState: ObservableObject {
   /// Original bytes for imported assets when available (file drop/paste raw data).
   /// Reused for session snapshot to avoid expensive re-encode on save/copy path.
   private var embeddedImageSourceData: [UUID: Data] = [:]
+  /// Source file URLs for file-imported embedded assets so raw file bytes are read lazily on save/snapshot.
+  private var embeddedImageSourceURLs: [UUID: URL] = [:]
   /// Cached serialized bytes for imported assets that did not have direct source data.
   private var embeddedImageSnapshotCacheData: [UUID: Data] = [:]
   /// Cached decoded CGImage for faster repeated canvas/export draws.
@@ -2132,7 +2199,7 @@ final class AnnotateState: ObservableObject {
       return true
     }
 
-    addImportedImage(image, sourceData: Self.readImageData(from: url))
+    addImportedImage(image, sourceURL: url, sourceData: nil)
     return true
   }
 
@@ -2146,14 +2213,14 @@ final class AnnotateState: ObservableObject {
       return true
     }
 
-    addImportedImage(image, sourceData: sourceData)
+    addImportedImage(image, sourceURL: sourceURL, sourceData: sourceData)
     return true
   }
 
   /// Append an additional image layer into the current annotation canvas.
-  func addImportedImage(_ image: NSImage, sourceData: Data? = nil) {
+  func addImportedImage(_ image: NSImage, sourceURL: URL? = nil, sourceData: Data? = nil) {
     guard hasImage else {
-      loadImage(image, url: nil)
+      loadImage(image, url: sourceURL)
       return
     }
 
@@ -2165,7 +2232,7 @@ final class AnnotateState: ObservableObject {
     let placementBounds = importedImagePlacementBounds(for: imageSize)
 
     saveState()
-    let layerID = insertEmbeddedImageLayer(image, sourceData: sourceData, bounds: placementBounds)
+    let layerID = insertEmbeddedImageLayer(image, sourceURL: sourceURL, sourceData: sourceData, bounds: placementBounds)
     freeCombineBoundsByAnnotationID[layerID] = placementBounds
     refreshCombineLayout()
     selectedAnnotationId = layerID
@@ -2177,12 +2244,18 @@ final class AnnotateState: ObservableObject {
 
   /// Store `image` as an embedded asset and append its layer. No undo checkpoint,
   /// layout pass or selection change; callers own those.
-  private func insertEmbeddedImageLayer(_ image: NSImage, sourceData: Data?, bounds: CGRect) -> UUID {
+  private func insertEmbeddedImageLayer(
+    _ image: NSImage,
+    sourceURL: URL? = nil,
+    sourceData: Data?,
+    bounds: CGRect
+  ) -> UUID {
     let assetId = UUID()
     embeddedImageAssets[assetId] = image
     if let sourceData {
       embeddedImageSourceData[assetId] = sourceData
-      embeddedImageSnapshotCacheData[assetId] = sourceData
+    } else if let sourceURL {
+      embeddedImageSourceURLs[assetId] = sourceURL
     }
     embeddedImageCGImageCache.removeValue(forKey: assetId)
     let item = AnnotationItem(
@@ -2299,7 +2372,7 @@ final class AnnotateState: ObservableObject {
     }
     embeddedImageAssets = restored
     embeddedImageSourceData = snapshot
-    embeddedImageSnapshotCacheData = snapshot
+    embeddedImageSnapshotCacheData.removeAll()
     embeddedImageCGImageCache.removeAll()
     // Prune only when annotations are already populated. Controllers restore assets BEFORE
     // assigning annotations, so pruning here would key off an empty annotation list and wipe
@@ -2321,16 +2394,17 @@ final class AnnotateState: ObservableObject {
         result[assetId] = sourceData
         continue
       }
+      if let sourceURL = embeddedImageSourceURLs[assetId],
+         let diskData = Self.readImageData(from: sourceURL) {
+        embeddedImageSourceData[assetId] = diskData
+        result[assetId] = diskData
+        continue
+      }
       if let cachedData = embeddedImageSnapshotCacheData[assetId] {
         result[assetId] = cachedData
         continue
       }
       guard let image = embeddedImageAssets[assetId] else { continue }
-      if let tiffData = image.tiffRepresentation {
-        embeddedImageSnapshotCacheData[assetId] = tiffData
-        result[assetId] = tiffData
-        continue
-      }
       guard let pngData = Self.pngData(from: image) else { continue }
       embeddedImageSnapshotCacheData[assetId] = pngData
       result[assetId] = pngData
@@ -2350,6 +2424,7 @@ final class AnnotateState: ObservableObject {
     let usedAssetIds = usedEmbeddedImageAssetIDs()
     embeddedImageAssets = embeddedImageAssets.filter { usedAssetIds.contains($0.key) }
     embeddedImageSourceData = embeddedImageSourceData.filter { usedAssetIds.contains($0.key) }
+    embeddedImageSourceURLs = embeddedImageSourceURLs.filter { usedAssetIds.contains($0.key) }
     embeddedImageSnapshotCacheData = embeddedImageSnapshotCacheData.filter { usedAssetIds.contains($0.key) }
     embeddedImageCGImageCache = embeddedImageCGImageCache.filter { usedAssetIds.contains($0.key) }
   }
@@ -2380,6 +2455,7 @@ final class AnnotateState: ObservableObject {
     annotations.removeAll()
     embeddedImageAssets.removeAll()
     embeddedImageSourceData.removeAll()
+    embeddedImageSourceURLs.removeAll()
     embeddedImageSnapshotCacheData.removeAll()
     embeddedImageCGImageCache.removeAll()
     isCombineMode = false
@@ -2842,9 +2918,19 @@ final class AnnotateState: ObservableObject {
   }
 
   private static func pngData(from image: NSImage) -> Data? {
-    guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-    let bitmap = NSBitmapImageRep(cgImage: cgImage)
-    return bitmap.representation(using: .png, properties: [:])
+    autoreleasepool {
+      guard let cgImage = AnnotateExporter.bestCGImage(from: image) else { return nil }
+      let data = NSMutableData()
+      guard let destination = CGImageDestinationCreateWithData(
+        data as CFMutableData,
+        UTType.png.identifier as CFString,
+        1,
+        nil
+      ) else { return nil }
+      CGImageDestinationAddImage(destination, cgImage, nil)
+      guard CGImageDestinationFinalize(destination) else { return nil }
+      return data as Data
+    }
   }
 
   /// Load image and adjust logical size for the density recorded in the file itself.
@@ -3282,6 +3368,9 @@ final class AnnotateState: ObservableObject {
   /// Bounds undo memory; per-tick slider snapshots previously grew the stack
   /// without limit during a single drag (see issue #335).
   private static let maxUndoStackSize = 50
+  /// Separate cap for full-resolution bitmap transform snapshots (rotate / cut-out / crop)
+  /// so repeated image transforms cannot retain dozens of 30-60 MB bitmaps simultaneously.
+  private static let maxImageTransformUndoCount = 8
 
   func saveState() {
     pushUndoSnapshot(currentSnapshot(), annotationCount: annotations.count)
@@ -3329,6 +3418,19 @@ final class AnnotateState: ObservableObject {
   private func capUndoStack() {
     if undoStack.count > Self.maxUndoStackSize {
       undoStack.removeFirst(undoStack.count - Self.maxUndoStackSize)
+    }
+
+    var imageTransformIndices: [Int] = []
+    for (index, entry) in undoStack.enumerated() {
+      if case .imageTransform = entry {
+        imageTransformIndices.append(index)
+      }
+    }
+    let excessImageTransforms = imageTransformIndices.count - Self.maxImageTransformUndoCount
+    if excessImageTransforms > 0 {
+      for idx in imageTransformIndices.prefix(excessImageTransforms).reversed() {
+        undoStack.remove(at: idx)
+      }
     }
   }
 
@@ -4880,7 +4982,6 @@ final class AnnotateState: ObservableObject {
 
     embeddedImageAssets.merge(result.embeddedImageAssets) { _, new in new }
     embeddedImageSourceData.merge(result.embeddedImageData) { _, new in new }
-    embeddedImageSnapshotCacheData.merge(result.embeddedImageData) { _, new in new }
     annotations.append(contentsOf: result.annotations)
     autoSizingTextAnnotationIDs.formUnion(result.autoSizingTextAnnotationIDs)
     if isCombineMode {
@@ -4907,14 +5008,15 @@ final class AnnotateState: ObservableObject {
     if let sourceData = embeddedImageSourceData[assetId] {
       return sourceData
     }
+    if let sourceURL = embeddedImageSourceURLs[assetId],
+       let diskData = Self.readImageData(from: sourceURL) {
+      embeddedImageSourceData[assetId] = diskData
+      return diskData
+    }
     if let cachedData = embeddedImageSnapshotCacheData[assetId] {
       return cachedData
     }
     guard let image = embeddedImageAssets[assetId] else { return nil }
-    if let tiffData = image.tiffRepresentation {
-      embeddedImageSnapshotCacheData[assetId] = tiffData
-      return tiffData
-    }
     guard let pngData = Self.pngData(from: image) else { return nil }
     embeddedImageSnapshotCacheData[assetId] = pngData
     return pngData

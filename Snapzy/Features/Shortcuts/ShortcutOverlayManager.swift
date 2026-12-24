@@ -59,6 +59,7 @@ final class ShortcutOverlayManager {
   func hide() {
     removeEscapeMonitors()
     panel?.orderOut(nil)
+    panel?.contentView = nil
     panel?.close()
     panel = nil
   }

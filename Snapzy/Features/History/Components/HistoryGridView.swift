@@ -5,6 +5,7 @@
 //  Responsive grid of capture history items
 //
 
+import Combine
 import SwiftUI
 
 struct HistoryGridView: View {
@@ -12,6 +13,7 @@ struct HistoryGridView: View {
   @Binding var selectedIds: Set<UUID>
   @AppStorage(PreferencesKeys.historyBackgroundStyle) private var backgroundStyle: HistoryBackgroundStyle = .defaultStyle
   @State private var lastSelectedId: UUID?
+  @State private var cloudUploadStates: [UUID: HistoryCloudUploadState] = HistoryFloatingManager.shared.cloudUploadStates
 
   private let columns = [
     GridItem(.adaptive(minimum: 170, maximum: 230), spacing: 12)
@@ -27,6 +29,7 @@ struct HistoryGridView: View {
             isFocused: false,
             emphasisMode: .selection,
             backgroundStyle: backgroundStyle,
+            cloudUploadState: cloudUploadStates[record.id],
             onTap: {
               handleTap(record: record)
             },
@@ -41,6 +44,9 @@ struct HistoryGridView: View {
       .padding(.horizontal, 2)
       .padding(.top, 4)
       .padding(.bottom, 16)
+    }
+    .onReceive(HistoryFloatingManager.shared.$cloudUploadStates) { newStates in
+      cloudUploadStates = newStates
     }
   }
 

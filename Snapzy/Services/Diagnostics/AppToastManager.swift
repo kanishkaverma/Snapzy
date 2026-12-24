@@ -361,8 +361,15 @@ final class AppToastManager {
     }, completionHandler: { [weak self] in
       // A toast presented during the fade reuses this panel and must stay up.
       MainActor.assumeIsolated {
-        guard presentationID == self?.activePresentationID else { return }
+        guard let self, presentationID == self.activePresentationID else { return }
+        // Tear down NSHostingView so spinner repeatForever animations and window buffers are released.
         panel.orderOut(nil)
+        panel.contentView = nil
+        panel.close()
+        if self.panel === panel {
+          self.panel = nil
+          self.viewModel = nil
+        }
       }
     })
   }

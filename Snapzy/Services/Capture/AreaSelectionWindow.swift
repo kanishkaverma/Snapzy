@@ -231,8 +231,11 @@ final class AreaSelectionController: NSObject {
   /// "jump"). Nil until the first observed event; cleared on teardown.
   private var lastLivePassthroughPointerLocation: CGPoint?
 
-  /// Debounced idle pool rebuild (see `scheduleIdlePoolRebuild`).
+  /// Debounced idle pool eviction (see `scheduleIdlePoolRebuild` / `scheduleIdlePoolEviction`).
   private var idlePoolRebuildTask: Task<Void, Never>?
+  private var idlePoolEvictionTask: Task<Void, Never>?
+  /// Idle duration after the last selection before releasing pooled full-screen panels.
+  private static let idlePoolEvictionDelay: Duration = .seconds(60)
   /// App-lifetime observers for Space churn signals that rot pooled windows' WindowServer
   /// all-spaces membership while they sit ordered out.
   private var spaceChurnObservers: [NSObjectProtocol] = []
@@ -266,9 +269,10 @@ final class AreaSelectionController: NSObject {
 
   // MARK: - Window Pool Management (Phase 1)
 
-  /// Pre-allocate overlay windows for all screens
-  /// Call this during app launch for instant selection activation
+  /// Pre-allocate overlay windows for all screens on demand.
   func prepareWindowPool() {
+    idlePoolEvictionTask?.cancel()
+    idlePoolEvictionTask = nil
     guard !isPoolReady else { return }
 
     for screen in NSScreen.screens {
@@ -313,8 +317,10 @@ final class AreaSelectionController: NSObject {
     }
   }
 
-  /// Debounced idle pool rebuild. Skipped while a session is presenting — the session
-  /// watchdog owns presentation healing mid-session.
+  /// Debounced idle pool eviction on Space churn. Skipped while a session is presenting —
+  /// the session watchdog owns presentation healing mid-session. Instead of rebuilding full-screen
+  /// panels while idle, evict the stale pool so the next capture creates fresh panels with clean
+  /// `.canJoinAllSpaces` membership without holding WindowServer backing stores in the background.
   private func scheduleIdlePoolRebuild() {
     guard isPoolReady else { return }
     idlePoolRebuildTask?.cancel()
@@ -326,37 +332,74 @@ final class AreaSelectionController: NSObject {
         return
       }
       guard let self, !isPresenting else { return }
-      rebuildWindowPool()
+      evictWindowPool(reason: "space-churn")
     }
   }
 
-  /// Close every pooled window and re-prepare the pool from scratch. Each fresh panel gets a
-  /// new WindowServer window record with clean `.canJoinAllSpaces` membership.
-  private func rebuildWindowPool() {
+  /// Release pooled panels after an idle cooldown so full-screen backing stores don't sit in RAM
+  /// indefinitely between captures. Skipped while a screen recording is active so hidden capture
+  /// overlays stay registered in the recording content filter.
+  private func scheduleIdlePoolEviction() {
+    idlePoolEvictionTask?.cancel()
+    guard isPoolReady, !isPresenting else { return }
+    idlePoolEvictionTask = Task { @MainActor [weak self] in
+      do {
+        try await Task.sleep(for: Self.idlePoolEvictionDelay)
+      } catch {
+        return
+      }
+      guard let self, !isPresenting, !ScreenRecordingManager.shared.isActive else { return }
+      evictWindowPool(reason: "idle-timeout")
+    }
+  }
+
+  /// Close and release every pooled window so WindowServer backing surfaces are reclaimed.
+  private func evictWindowPool(reason: String) {
+    idlePoolRebuildTask?.cancel()
+    idlePoolRebuildTask = nil
+    idlePoolEvictionTask?.cancel()
+    idlePoolEvictionTask = nil
+    guard !windowPool.isEmpty || isPoolReady else { return }
+    let evictedCount = windowPool.count
     for (_, window) in windowPool {
+      CaptureChromeWindowRegistry.shared.unregister(window)
+      window.selectionDelegate = nil
+      window.overlayView.delegate = nil
+      window.overlayView.keyEventHandler = nil
+      window.overlayView.clearBackdrop()
+      window.orderOut(nil)
+      window.contentView = nil
       window.close()
     }
     windowPool.removeAll()
     isPoolReady = false
-    prepareWindowPool()
     DiagnosticLogger.shared.log(
       .debug,
       .capture,
-      "Area selection window pool rebuilt after space churn",
-      context: ["poolSize": "\(windowPool.count)"]
+      "Area selection window pool evicted",
+      context: ["reason": reason, "evictedCount": "\(evictedCount)"]
     )
   }
 
   /// Refresh window pool when screens change
   private func refreshWindowPool() {
     manualSelectionDisplayActivationSettled = false
+    guard isPoolReady || isPresenting else { return }
     let currentDisplayIDs = Set(NSScreen.screens.compactMap(\.displayID))
     let pooledDisplayIDs = Set(windowPool.keys)
 
     // Remove windows for disconnected displays
     for displayID in pooledDisplayIDs.subtracting(currentDisplayIDs) {
-      windowPool[displayID]?.close()
-      windowPool.removeValue(forKey: displayID)
+      if let window = windowPool.removeValue(forKey: displayID) {
+        CaptureChromeWindowRegistry.shared.unregister(window)
+        window.selectionDelegate = nil
+        window.overlayView.delegate = nil
+        window.overlayView.keyEventHandler = nil
+        window.overlayView.clearBackdrop()
+        window.orderOut(nil)
+        window.contentView = nil
+        window.close()
+      }
     }
 
     // Add windows for new displays. When a session is presenting, the new panel must be
@@ -513,10 +556,11 @@ final class AreaSelectionController: NSObject {
     }
   }
 
-  /// Deactivate all windows (hide, don't close)
+  /// Deactivate all windows (hide, don't close immediately; evict after idle cooldown)
   private func deactivatePooledWindows() {
     resetPooledWindows()
     hidePooledWindows()
+    scheduleIdlePoolEviction()
   }
 
   // MARK: - Public API
@@ -699,6 +743,11 @@ final class AreaSelectionController: NSObject {
       }
     }
 
+    // Cancel any pending idle eviction before presenting.
+    idlePoolEvictionTask?.cancel()
+    idlePoolEvictionTask = nil
+    idlePoolRebuildTask?.cancel()
+    idlePoolRebuildTask = nil
     // Ensure pool is ready (lazy initialization if not called at app launch)
     if !isPoolReady {
       prepareWindowPool()

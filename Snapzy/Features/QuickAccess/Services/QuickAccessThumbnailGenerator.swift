@@ -7,7 +7,9 @@
 
 import AppKit
 import AVFoundation
+import CoreGraphics
 import Foundation
+import ImageIO
 import os.log
 
 private let logger = Logger(subsystem: "Snapzy", category: "ThumbnailGenerator")
@@ -51,29 +53,6 @@ enum ThumbnailGenerator {
     return await generateFromImage(url: url, maxSize: maxSize)
   }
 
-  private static func normalizeRetinaLogicalSizeIfNeeded(_ image: NSImage) -> NSImage {
-    guard let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 else {
-      return image
-    }
-
-    let currentSize = image.size
-    let pixelWidth = CGFloat(rep.pixelsWide)
-    let pixelHeight = CGFloat(rep.pixelsHigh)
-    let scaleFactor = NSScreen.main?.backingScaleFactor ?? 1.0
-    guard scaleFactor > 1 else { return image }
-
-    let isUnscaledLogicalSize =
-      abs(currentSize.width - pixelWidth) < 0.5 &&
-      abs(currentSize.height - pixelHeight) < 0.5
-    guard isUnscaledLogicalSize else { return image }
-
-    image.size = NSSize(
-      width: pixelWidth / scaleFactor,
-      height: pixelHeight / scaleFactor
-    )
-    return image
-  }
-
   /// Generate a simple placeholder thumbnail for failed loads
   static func placeholderThumbnail(size: CGFloat = 200) -> NSImage {
     let thumbSize = NSSize(width: size, height: size)
@@ -93,6 +72,7 @@ enum ThumbnailGenerator {
   private static func generateFromImage(url: URL, maxSize: CGFloat) async -> NSImage? {
     // Retry with backoff: 0ms, 100ms, 300ms
     let delays: [UInt64] = [0, 100, 300]
+    let backingScale = await MainActor.run { NSScreen.main?.backingScaleFactor ?? 2.0 }
 
     for (attempt, delayMs) in delays.enumerated() {
       if delayMs > 0 {
@@ -104,43 +84,107 @@ enum ThumbnailGenerator {
         continue
       }
 
-      if let image = NSImage(contentsOf: url) {
-        let normalizedImage = normalizeRetinaLogicalSizeIfNeeded(image)
-        let originalSize = normalizedImage.size
-        guard originalSize.width > 0, originalSize.height > 0 else { return nil }
-
-        let scale: CGFloat
-        if originalSize.width > originalSize.height {
-          scale = min(maxSize / originalSize.width, 1.0)
-        } else {
-          scale = min(maxSize / originalSize.height, 1.0)
-        }
-
-        if scale >= 1.0 { return normalizedImage }
-
-        let newSize = CGSize(
-          width: originalSize.width * scale,
-          height: originalSize.height * scale
-        )
-
-        let thumbnail = NSImage(size: newSize)
-        thumbnail.lockFocus()
-        NSGraphicsContext.current?.imageInterpolation = .high
-        normalizedImage.draw(
-          in: NSRect(origin: .zero, size: newSize),
-          from: NSRect(origin: .zero, size: originalSize),
-          operation: .copy,
-          fraction: 1.0
-        )
-        thumbnail.unlockFocus()
+      if let thumbnail = downsampleImageWithImageIO(at: url, maxSize: maxSize, backingScale: backingScale) {
         return thumbnail
       }
 
-      logger.warning("NSImage load failed on attempt \(attempt + 1): \(url.lastPathComponent)")
+      logger.warning("ImageIO thumbnail load failed on attempt \(attempt + 1): \(url.lastPathComponent)")
     }
 
     logger.error("Thumbnail generation failed after \(delays.count) attempts: \(url.lastPathComponent)")
     return nil
+  }
+
+  /// Downsample directly via ImageIO without decoding the full-resolution bitmap into RAM.
+  private static func downsampleImageWithImageIO(
+    at url: URL,
+    maxSize: CGFloat,
+    backingScale: CGFloat
+  ) -> NSImage? {
+    autoreleasepool {
+      let sourceOptions: [CFString: Any] = [
+        kCGImageSourceShouldCache: false
+      ]
+      guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+        return nil
+      }
+
+      var sourcePixelWidth: CGFloat = 0
+      var sourcePixelHeight: CGFloat = 0
+      var fileScaleFactor: CGFloat?
+
+      if let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any] {
+        var pw = (properties[kCGImagePropertyPixelWidth] as? CGFloat)
+          ?? (properties[kCGImagePropertyPixelWidth] as? NSNumber).map { CGFloat($0.doubleValue) }
+          ?? 0
+        var ph = (properties[kCGImagePropertyPixelHeight] as? CGFloat)
+          ?? (properties[kCGImagePropertyPixelHeight] as? NSNumber).map { CGFloat($0.doubleValue) }
+          ?? 0
+
+        // EXIF orientations 5..8 swap width and height after transform.
+        if let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue,
+           orientation >= 5 && orientation <= 8 {
+          swap(&pw, &ph)
+        }
+        sourcePixelWidth = pw
+        sourcePixelHeight = ph
+
+        if let dpiW = (properties[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue,
+           let dpiH = (properties[kCGImagePropertyDPIHeight] as? NSNumber)?.doubleValue,
+           dpiW > 0, dpiH > 0 {
+          let scale = max(dpiW, dpiH) / 72.0
+          if scale.isFinite && scale > 0 {
+            fileScaleFactor = CGFloat(scale)
+          }
+        }
+      }
+
+      let effectiveDisplayScale = max(backingScale, 1.0)
+      let logicalScale = max(fileScaleFactor ?? effectiveDisplayScale, 1.0)
+      let sourceMaxPixel = max(sourcePixelWidth, sourcePixelHeight)
+
+      let requestedMaxPixels: Int
+      if sourceMaxPixel > 0 {
+        let logicalW = sourcePixelWidth / logicalScale
+        let logicalH = sourcePixelHeight / logicalScale
+        let fitScale = min(maxSize / max(logicalW, logicalH), 1.0)
+        let targetLogicalMax = max(logicalW, logicalH) * fitScale
+        let targetPixels = ceil(targetLogicalMax * effectiveDisplayScale)
+        requestedMaxPixels = max(1, Int(min(targetPixels, sourceMaxPixel)))
+      } else {
+        requestedMaxPixels = max(1, Int(ceil(maxSize * effectiveDisplayScale)))
+      }
+
+      let downsampleOptions: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: requestedMaxPixels
+      ]
+
+      guard let cgImage = CGImageSourceCreateThumbnailAtIndex(
+        imageSource,
+        0,
+        downsampleOptions as CFDictionary
+      ) else {
+        return nil
+      }
+
+      let logicalSize: NSSize
+      if sourcePixelWidth > 0, sourcePixelHeight > 0 {
+        let logicalW = sourcePixelWidth / logicalScale
+        let logicalH = sourcePixelHeight / logicalScale
+        let fitScale = min(maxSize / max(logicalW, logicalH), 1.0)
+        logicalSize = NSSize(width: logicalW * fitScale, height: logicalH * fitScale)
+      } else {
+        let cgW = CGFloat(cgImage.width)
+        let cgH = CGFloat(cgImage.height)
+        let fitScale = min(maxSize / max(cgW, cgH), 1.0)
+        logicalSize = NSSize(width: cgW * fitScale, height: cgH * fitScale)
+      }
+
+      return NSImage(cgImage: cgImage, size: logicalSize)
+    }
   }
 
   private static func generateFromVideo(url: URL, maxSize: CGFloat) async -> ThumbnailResult {
@@ -164,45 +208,15 @@ enum ThumbnailGenerator {
 
     do {
       let (cgImage, _) = try await imageGenerator.image(at: time)
-      let nsImage = NSImage(cgImage: cgImage, size: NSZeroSize)
-      let scaledThumbnail = scaleImage(nsImage, maxSize: maxSize)
-      return ThumbnailResult(thumbnail: scaledThumbnail, duration: duration)
+      let backingScale = await MainActor.run { NSScreen.main?.backingScaleFactor ?? 2.0 }
+      let logicalW = CGFloat(cgImage.width) / max(backingScale, 1.0)
+      let logicalH = CGFloat(cgImage.height) / max(backingScale, 1.0)
+      let fitScale = min(maxSize / max(logicalW, logicalH, 1.0), 1.0)
+      let logicalSize = NSSize(width: logicalW * fitScale, height: logicalH * fitScale)
+      return ThumbnailResult(thumbnail: NSImage(cgImage: cgImage, size: logicalSize), duration: duration)
     } catch {
       logger.error("Failed to generate video thumbnail: \(error.localizedDescription)")
       return ThumbnailResult(thumbnail: nil, duration: duration)
     }
-  }
-
-  private static func scaleImage(_ image: NSImage, maxSize: CGFloat) -> NSImage {
-    let normalizedImage = normalizeRetinaLogicalSizeIfNeeded(image)
-    let originalSize = normalizedImage.size
-    guard originalSize.width > 0, originalSize.height > 0 else { return image }
-
-    let scale: CGFloat
-    if originalSize.width > originalSize.height {
-      scale = min(maxSize / originalSize.width, 1.0)
-    } else {
-      scale = min(maxSize / originalSize.height, 1.0)
-    }
-
-    if scale >= 1.0 { return normalizedImage }
-
-    let newSize = CGSize(
-      width: originalSize.width * scale,
-      height: originalSize.height * scale
-    )
-
-    let thumbnail = NSImage(size: newSize)
-    thumbnail.lockFocus()
-    NSGraphicsContext.current?.imageInterpolation = .high
-    normalizedImage.draw(
-      in: NSRect(origin: .zero, size: newSize),
-      from: NSRect(origin: .zero, size: originalSize),
-      operation: .copy,
-      fraction: 1.0
-    )
-    thumbnail.unlockFocus()
-
-    return thumbnail
   }
 }

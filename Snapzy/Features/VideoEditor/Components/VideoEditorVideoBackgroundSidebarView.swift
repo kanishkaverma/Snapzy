@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 /// Sidebar content for video background and padding customization
 struct VideoBackgroundSidebarView: View {
   @ObservedObject var state: VideoEditorState
-  @StateObject private var wallpaperManager = SystemWallpaperManager.shared
+  @ObservedObject private var wallpaperManager = SystemWallpaperManager.shared
   @State private var aspectRatioOrientation: AspectRatioOrientation = .horizontal
 
   var body: some View {

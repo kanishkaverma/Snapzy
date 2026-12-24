@@ -54,7 +54,7 @@ struct MockupCanvasView: View {
             if url.scheme == "preset", let presetName = url.host,
                let preset = WallpaperPreset(rawValue: presetName) {
                 preset.gradient
-            } else if let image = NSImage(contentsOf: url) {
+            } else if let image = state.cachedBackgroundImage(for: url) {
                 Image(nsImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
@@ -62,7 +62,7 @@ struct MockupCanvasView: View {
                 Color.gray.opacity(0.3)
             }
         case .blurred(let url):
-            if let image = NSImage(contentsOf: url) {
+            if let image = state.cachedBackgroundImage(for: url) {
                 Image(nsImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fill)

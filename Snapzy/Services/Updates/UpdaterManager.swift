@@ -5,6 +5,7 @@
 //  Shared Sparkle updater manager — singleton, starts updater once, logs lifecycle via DiagnosticLogger
 //
 
+import Foundation
 import Sparkle
 
 /// Sparkle update channel. Stable is the default; beta opts into pre-release builds.
@@ -15,10 +16,39 @@ enum UpdateChannel: String, CaseIterable {
 
 final class UpdaterManager: NSObject, SPUUpdaterDelegate {
   static let shared = UpdaterManager()
+  private(set) static var isInitialized = false
 
   /// Current channel from UserDefaults; missing or invalid value resolves to stable.
   static var channel: UpdateChannel {
     UpdateChannel(rawValue: UserDefaults.standard.string(forKey: PreferencesKeys.updateChannel) ?? "") ?? .stable
+  }
+
+  /// Reads Sparkle's automatic check preference without eagerly starting Sparkle on launch.
+  static func automaticallyChecksForUpdates(defaults: UserDefaults = .standard) -> Bool {
+    if isInitialized {
+      return shared.updater.automaticallyChecksForUpdates
+    }
+    if let stored = defaults.object(forKey: "SUEnableAutomaticChecks") as? Bool {
+      return stored
+    }
+    if let plist = Bundle.main.object(forInfoDictionaryKey: "SUEnableAutomaticChecks") as? Bool {
+      return plist
+    }
+    return true
+  }
+
+  /// Reads Sparkle's automatic download preference without eagerly starting Sparkle on launch.
+  static func automaticallyDownloadsUpdates(defaults: UserDefaults = .standard) -> Bool {
+    if isInitialized {
+      return shared.updater.automaticallyDownloadsUpdates
+    }
+    if let stored = defaults.object(forKey: "SUAutomaticallyUpdate") as? Bool {
+      return stored
+    }
+    if let plist = Bundle.main.object(forInfoDictionaryKey: "SUAutomaticallyUpdate") as? Bool {
+      return plist
+    }
+    return false
   }
 
   private(set) var controller: SPUStandardUpdaterController!
@@ -29,6 +59,7 @@ final class UpdaterManager: NSObject, SPUUpdaterDelegate {
 
   private override init() {
     super.init()
+    Self.isInitialized = true
     controller = SPUStandardUpdaterController(
       startingUpdater: true,
       updaterDelegate: self,

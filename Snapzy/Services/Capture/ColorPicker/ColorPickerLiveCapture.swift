@@ -56,7 +56,7 @@ final class ColorPickerScreenCapture: ColorPickerCapturing {
       filter: SCContentFilter(display: display, excludingWindows: excludedWindows),
       pixelWidth: Int((screen.frame.width * scale).rounded()),
       pixelHeight: Int((screen.frame.height * scale).rounded()),
-      framesPerSecond: min(max(screen.maximumFramesPerSecond, 30), 120)
+      framesPerSecond: min(max(screen.maximumFramesPerSecond, 30), 60)
     )
   }
 }
@@ -87,7 +87,7 @@ nonisolated final class ColorPickerStreamPixelSource: NSObject, ColorPickerPixel
     // ScreenCaptureKit converts from the display profile, so bytes are already sRGB.
     configuration.colorSpaceName = CGColorSpace.sRGB
     configuration.showsCursor = false
-    configuration.queueDepth = 3
+    configuration.queueDepth = 2
     configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(framesPerSecond))
     self.configuration = configuration
     super.init()
@@ -122,6 +122,7 @@ nonisolated final class ColorPickerStreamPixelSource: NSObject, ColorPickerPixel
     // Stopped while starting (the pointer already moved to another display): `stop()` could
     // not stop a stream that had not started yet, so stop it now.
     if self.stream !== stream {
+      try? stream.removeStreamOutput(self, type: .screen)
       try? await stream.stopCapture()
     }
   }
@@ -133,6 +134,7 @@ nonisolated final class ColorPickerStreamPixelSource: NSObject, ColorPickerPixel
     latestFrame = nil
     lock.unlock()
     guard let stream else { return }
+    try? stream.removeStreamOutput(self, type: .screen)
     Task { try? await stream.stopCapture() }
   }
 
@@ -166,16 +168,18 @@ nonisolated final class ColorPickerStreamPixelSource: NSObject, ColorPickerPixel
 
 extension ColorPickerStreamPixelSource: SCStreamOutput {
   nonisolated func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-    guard type == .screen, let frame = sampleBuffer.imageBuffer else { return }
-    // Idle frames repeat the last one; only complete frames carry new pixels.
-    if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
-      as? [[SCStreamFrameInfo: Any]],
-      let statusRaw = attachments.first?[.status] as? Int,
-      let status = SCFrameStatus(rawValue: statusRaw),
-      status != .complete {
-      return
+    autoreleasepool {
+      guard type == .screen, let frame = sampleBuffer.imageBuffer else { return }
+      // Idle frames repeat the last one; only complete frames carry new pixels.
+      if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
+        as? [[SCStreamFrameInfo: Any]],
+        let statusRaw = attachments.first?[.status] as? Int,
+        let status = SCFrameStatus(rawValue: statusRaw),
+        status != .complete {
+        return
+      }
+      store(frame)
     }
-    store(frame)
   }
 }
 

@@ -64,7 +64,16 @@ final class MockupState: ObservableObject {
     @Published var padding: CGFloat = 40
     @Published var shadowIntensity: Double = 0.3
     @Published var cornerRadius: Double = 12
-    @Published var backgroundStyle: BackgroundStyle = .gradient(.bluePurple)
+    @Published var backgroundStyle: BackgroundStyle = .gradient(.bluePurple) {
+        didSet {
+            if backgroundStyle != oldValue {
+                loadBackgroundImageIfNeeded()
+            }
+        }
+    }
+    @Published private(set) var cachedBackgroundImage: NSImage?
+    private var cachedBackgroundURL: URL?
+    private var loadingBackgroundURL: URL?
 
     // MARK: - Preset Selection
     @Published var selectedPresetId: UUID?
@@ -205,6 +214,44 @@ final class MockupState: ObservableObject {
         cornerRadius = snapshot.cornerRadius
         backgroundStyle = snapshot.backgroundStyle
         selectedPresetId = snapshot.selectedPresetId
+    }
+
+    // MARK: - Background Image Cache
+
+    func cachedBackgroundImage(for url: URL) -> NSImage? {
+        guard cachedBackgroundURL == url else { return nil }
+        return cachedBackgroundImage
+    }
+
+    private func loadBackgroundImageIfNeeded() {
+        let targetURL: URL?
+        switch backgroundStyle {
+        case .wallpaper(let url), .blurred(let url):
+            targetURL = url.scheme == "preset" ? nil : url
+        default:
+            targetURL = nil
+        }
+
+        guard let url = targetURL else {
+            cachedBackgroundImage = nil
+            cachedBackgroundURL = nil
+            loadingBackgroundURL = nil
+            return
+        }
+
+        if cachedBackgroundURL == url, cachedBackgroundImage != nil { return }
+        loadingBackgroundURL = url
+        cachedBackgroundImage = nil
+        cachedBackgroundURL = nil
+
+        SystemWallpaperManager.shared.loadPreviewImage(for: url) { [weak self] image in
+            Task { @MainActor in
+                guard let self, self.loadingBackgroundURL == url else { return }
+                self.cachedBackgroundImage = image
+                self.cachedBackgroundURL = url
+                self.loadingBackgroundURL = nil
+            }
+        }
     }
 
     // MARK: - Helpers

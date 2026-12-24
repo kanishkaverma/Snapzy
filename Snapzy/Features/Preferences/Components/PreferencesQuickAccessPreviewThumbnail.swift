@@ -5,6 +5,9 @@
 //  Screenshot-like thumbnail used by the Quick Access settings preview.
 //
 
+import AppKit
+import Foundation
+import ImageIO
 import SwiftUI
 
 struct QuickAccessSettingsPreviewThumbnail: View {
@@ -13,28 +16,77 @@ struct QuickAccessSettingsPreviewThumbnail: View {
 
   @Environment(\.colorScheme) private var colorScheme
 
-  private static let lightWallpaperImage = loadBundledWallpaper(named: "default-tahoe-light")
-  private static let darkWallpaperImage = loadBundledWallpaper(named: "default-tahoe-dark")
+  @MainActor private static var cachedLightWallpaperImage: NSImage?
+  @MainActor private static var cachedDarkWallpaperImage: NSImage?
+  @MainActor private static var didAttemptLightLoad = false
+  @MainActor private static var didAttemptDarkLoad = false
 
+  @MainActor
+  static func clearCache() {
+    cachedLightWallpaperImage = nil
+    cachedDarkWallpaperImage = nil
+    didAttemptLightLoad = false
+    didAttemptDarkLoad = false
+  }
+
+  @MainActor
   private static func loadBundledWallpaper(named resourceName: String) -> NSImage? {
-    [
+    let candidates = [
       Bundle.main.url(forResource: resourceName, withExtension: "jpg", subdirectory: "Wallpapers"),
       Bundle.main.url(forResource: resourceName, withExtension: "jpg", subdirectory: "Resources/Wallpapers"),
       Bundle.main.url(forResource: resourceName, withExtension: "jpg"),
     ]
-    .compactMap { $0 }
-    .compactMap { NSImage(contentsOf: $0) }
-    .first
+    for url in candidates.compactMap({ $0 }) {
+      if let downsampled = downsampledThumbnail(from: url, maxPixelSize: 480) {
+        return downsampled
+      }
+    }
+    return nil
+  }
+
+  private static func downsampledThumbnail(from url: URL, maxPixelSize: Int) -> NSImage? {
+    let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+      return nil
+    }
+    let thumbOptions: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceShouldCacheImmediately: true,
+      kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+    ]
+    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+      return nil
+    }
+    return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+  }
+
+  @MainActor
+  private static func lightWallpaper() -> NSImage? {
+    if !didAttemptLightLoad {
+      didAttemptLightLoad = true
+      cachedLightWallpaperImage = loadBundledWallpaper(named: "default-tahoe-light")
+    }
+    return cachedLightWallpaperImage
+  }
+
+  @MainActor
+  private static func darkWallpaper() -> NSImage? {
+    if !didAttemptDarkLoad {
+      didAttemptDarkLoad = true
+      cachedDarkWallpaperImage = loadBundledWallpaper(named: "default-tahoe-dark")
+    }
+    return cachedDarkWallpaperImage
   }
 
   private var previewWallpaperImage: NSImage? {
     switch colorScheme {
     case .dark:
-      return Self.darkWallpaperImage ?? Self.lightWallpaperImage
+      return Self.darkWallpaper() ?? Self.lightWallpaper()
     case .light:
-      return Self.lightWallpaperImage ?? Self.darkWallpaperImage
+      return Self.lightWallpaper() ?? Self.darkWallpaper()
     @unknown default:
-      return Self.lightWallpaperImage ?? Self.darkWallpaperImage
+      return Self.lightWallpaper() ?? Self.darkWallpaper()
     }
   }
 

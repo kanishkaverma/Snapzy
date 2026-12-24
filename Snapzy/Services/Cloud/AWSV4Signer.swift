@@ -40,9 +40,6 @@ nonisolated enum AWSV4Signer {
 
     var signedRequest = request
     let now = Date()
-    let dateFormatter = ISO8601DateFormatter()
-    dateFormatter.formatOptions = [.withYear, .withMonth, .withDay, .withTime, .withTimeZone]
-    dateFormatter.timeZone = TimeZone(identifier: "UTC")
 
     let amzDate = amzDateString(from: now)
     let dateStamp = dateStampString(from: now)
@@ -182,20 +179,32 @@ nonisolated enum AWSV4Signer {
 
   // MARK: - Date Formatting
 
-  private static func amzDateString(from date: Date) -> String {
+  private static let dateFormatterLock = NSLock()
+  private nonisolated(unsafe) static let amzDateFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
     formatter.timeZone = TimeZone(identifier: "UTC")
     formatter.locale = Locale(identifier: "en_US_POSIX")
-    return formatter.string(from: date)
-  }
-
-  private static func dateStampString(from date: Date) -> String {
+    return formatter
+  }()
+  private nonisolated(unsafe) static let dateStampFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.dateFormat = "yyyyMMdd"
     formatter.timeZone = TimeZone(identifier: "UTC")
     formatter.locale = Locale(identifier: "en_US_POSIX")
-    return formatter.string(from: date)
+    return formatter
+  }()
+
+  private static func amzDateString(from date: Date) -> String {
+    dateFormatterLock.lock()
+    defer { dateFormatterLock.unlock() }
+    return amzDateFormatter.string(from: date)
+  }
+
+  private static func dateStampString(from date: Date) -> String {
+    dateFormatterLock.lock()
+    defer { dateFormatterLock.unlock() }
+    return dateStampFormatter.string(from: date)
   }
 
   // MARK: - Canonical Components

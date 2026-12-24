@@ -27,7 +27,7 @@ final class SingleFrameStreamCaptureSession: NSObject, @unchecked Sendable {
   /// Shared CIContext: immutable and documented thread-safe for concurrent rendering;
   /// avoids per-frame allocation on delivered frames.
   // CIContext is internally thread-safe and is shared by the nonisolated frame callback.
-  private nonisolated static let sharedCIContext = CIContext()
+  private nonisolated static let sharedCIContext = CIContext(options: [.cacheIntermediates: false])
 
   private let lock = NSLock()
   private nonisolated(unsafe) var continuation: CheckedContinuation<CGImage, Error>?
@@ -143,6 +143,7 @@ final class SingleFrameStreamCaptureSession: NSObject, @unchecked Sendable {
       continuation?.resume(throwing: error)
     }
     if let stream {
+      try? stream.removeStreamOutput(self, type: .screen)
       Task {
         try? await stream.stopCapture()
       }
@@ -158,34 +159,38 @@ extension SingleFrameStreamCaptureSession: SCStreamOutput {
     didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
     of type: SCStreamOutputType
   ) {
-    guard type == .screen else { return }
+    autoreleasepool {
+      guard type == .screen else { return }
 
-    // Check that the sample buffer contains a valid image
-    guard let imageBuffer = sampleBuffer.imageBuffer else { return }
+      // Check that the sample buffer contains a valid image
+      guard let imageBuffer = sampleBuffer.imageBuffer else { return }
 
-    // Skip frames that are not fully rendered (e.g. idle/blank first frames)
-    if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
-      as? [[SCStreamFrameInfo: Any]],
-      let statusRaw = attachments.first?[.status] as? Int,
-      let status = SCFrameStatus(rawValue: statusRaw),
-      status != .complete {
-      return
+      // Skip frames that are not fully rendered (e.g. idle/blank first frames)
+      if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
+        as? [[SCStreamFrameInfo: Any]],
+        let statusRaw = attachments.first?[.status] as? Int,
+        let status = SCFrameStatus(rawValue: statusRaw),
+        status != .complete {
+        return
+      }
+
+      // Convert CVPixelBuffer to CGImage
+      let ciImage = CIImage(cvPixelBuffer: imageBuffer)
+      let rect = CGRect(
+        x: 0, y: 0,
+        width: CVPixelBufferGetWidth(imageBuffer),
+        height: CVPixelBufferGetHeight(imageBuffer)
+      )
+
+      guard let cgImage = Self.sharedCIContext.createCGImage(ciImage, from: rect) else {
+        Self.sharedCIContext.clearCaches()
+        finish(.failure(CaptureError.captureFailed(L10n.ScreenCapture.failedToCreateImageFromFrame)))
+        return
+      }
+      Self.sharedCIContext.clearCaches()
+
+      finish(.success(cgImage))
     }
-
-    // Convert CVPixelBuffer to CGImage
-    let ciImage = CIImage(cvPixelBuffer: imageBuffer)
-    let rect = CGRect(
-      x: 0, y: 0,
-      width: CVPixelBufferGetWidth(imageBuffer),
-      height: CVPixelBufferGetHeight(imageBuffer)
-    )
-
-    guard let cgImage = Self.sharedCIContext.createCGImage(ciImage, from: rect) else {
-      finish(.failure(CaptureError.captureFailed(L10n.ScreenCapture.failedToCreateImageFromFrame)))
-      return
-    }
-
-    finish(.success(cgImage))
   }
 }
 

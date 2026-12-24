@@ -18,7 +18,7 @@ final class CustomUploaderEngine {
   private let temporaryDirectory: URL
 
   init(
-    sessionConfiguration: URLSessionConfiguration = .default,
+    sessionConfiguration: URLSessionConfiguration = .ephemeral,
     temporaryDirectory: URL = FileManager.default.temporaryDirectory
       .appendingPathComponent("SnapzyCustomUploader", isDirectory: true)
   ) {

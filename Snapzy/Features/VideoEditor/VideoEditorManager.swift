@@ -17,10 +17,14 @@ final class VideoEditorManager {
   private var windowControllers: [UUID: VideoEditorWindowController] = [:]
   private var urlWindowControllers: [URL: VideoEditorWindowController] = [:]
   private var emptyWindowController: VideoEditorWindowController?
+  private var emptyWindowObserver: NSObjectProtocol?
   private var observers: [UUID: NSObjectProtocol] = [:]
   private var urlObservers: [URL: NSObjectProtocol] = [:]
   private var sessionCache: [UUID: VideoEditorSessionData] = [:]
+  private var sessionCacheOrder: [UUID] = []
   private var urlSessionCache: [URL: VideoEditorSessionData] = [:]
+  private var urlSessionCacheOrder: [URL] = []
+  private static let maxCachedSessions = 6
 
   private init() {}
 
@@ -66,7 +70,7 @@ final class VideoEditorManager {
 
     let sessionData = sessionCache[item.id] ?? VideoEditorSessionStore.shared.load(for: item.url)
     if let sessionData, sessionCache[item.id] == nil {
-      sessionCache[item.id] = sessionData
+      saveSessionData(sessionData, for: item.id)
     }
     let controller = VideoEditorWindowController(item: item, sessionData: sessionData)
     windowControllers[item.id] = controller
@@ -131,7 +135,7 @@ final class VideoEditorManager {
     let sessionData = urlSessionCache[sessionKey]
       ?? VideoEditorSessionStore.shared.load(for: sessionLookupURL)
     if let sessionData, urlSessionCache[sessionKey] == nil {
-      urlSessionCache[sessionKey] = sessionData
+      saveSessionData(sessionData, for: sessionKey)
     }
     let controller = VideoEditorWindowController(
       url: url,
@@ -179,13 +183,17 @@ final class VideoEditorManager {
     emptyWindowController = controller
 
     if let window = controller.window {
-      NotificationCenter.default.addObserver(
+      if let oldObserver = emptyWindowObserver {
+        NotificationCenter.default.removeObserver(oldObserver)
+        emptyWindowObserver = nil
+      }
+      emptyWindowObserver = NotificationCenter.default.addObserver(
         forName: NSWindow.willCloseNotification,
         object: window,
         queue: .main
       ) { [weak self] _ in
         MainActor.assumeIsolated {
-          self?.emptyWindowController = nil
+          self?.cleanupEmptyWindow()
           self?.becomeAccessoryAppIfNeeded()
         }
       }
@@ -211,18 +219,34 @@ final class VideoEditorManager {
     openEditor(for: url, originalURL: originalURL)
   }
 
+  private func cleanupEmptyWindow() {
+    if let observer = emptyWindowObserver {
+      NotificationCenter.default.removeObserver(observer)
+      emptyWindowObserver = nil
+    }
+    emptyWindowController = nil
+    trimCachesIfIdle()
+  }
+
   private func cleanupURLWindow(for url: URL) {
     if let observer = urlObservers[url] {
       NotificationCenter.default.removeObserver(observer)
       urlObservers.removeValue(forKey: url)
     }
     urlWindowControllers.removeValue(forKey: url)
+    trimCachesIfIdle()
   }
 
   // MARK: - Session Cache
 
   func saveSessionData(_ sessionData: VideoEditorSessionData, for itemId: UUID) {
     sessionCache[itemId] = sessionData
+    sessionCacheOrder.removeAll { $0 == itemId }
+    sessionCacheOrder.append(itemId)
+    while sessionCacheOrder.count > Self.maxCachedSessions {
+      let oldest = sessionCacheOrder.removeFirst()
+      sessionCache.removeValue(forKey: oldest)
+    }
   }
 
   func getSessionData(for itemId: UUID) -> VideoEditorSessionData? {
@@ -231,10 +255,18 @@ final class VideoEditorManager {
 
   func clearSessionData(for itemId: UUID) {
     sessionCache.removeValue(forKey: itemId)
+    sessionCacheOrder.removeAll { $0 == itemId }
   }
 
   func saveSessionData(_ sessionData: VideoEditorSessionData, for url: URL) {
-    urlSessionCache[url.standardizedFileURL] = sessionData
+    let key = url.standardizedFileURL
+    urlSessionCache[key] = sessionData
+    urlSessionCacheOrder.removeAll { $0 == key }
+    urlSessionCacheOrder.append(key)
+    while urlSessionCacheOrder.count > Self.maxCachedSessions {
+      let oldest = urlSessionCacheOrder.removeFirst()
+      urlSessionCache.removeValue(forKey: oldest)
+    }
   }
 
   func getSessionData(for url: URL) -> VideoEditorSessionData? {
@@ -242,7 +274,14 @@ final class VideoEditorManager {
   }
 
   func clearSessionData(for url: URL) {
-    urlSessionCache.removeValue(forKey: url.standardizedFileURL)
+    let key = url.standardizedFileURL
+    urlSessionCache.removeValue(forKey: key)
+    urlSessionCacheOrder.removeAll { $0 == key }
+  }
+
+  private func trimCachesIfIdle() {
+    guard !hasOpenWindows else { return }
+    VideoEditorState.clearSharedCaches()
   }
 
   /// Close all video editor windows
@@ -258,6 +297,11 @@ final class VideoEditorManager {
     }
     urlObservers.removeAll()
 
+    if let observer = emptyWindowObserver {
+      NotificationCenter.default.removeObserver(observer)
+      emptyWindowObserver = nil
+    }
+
     // Close all windows
     for controller in windowControllers.values {
       controller.window?.close()
@@ -272,6 +316,7 @@ final class VideoEditorManager {
     emptyWindowController?.window?.close()
     emptyWindowController = nil
 
+    trimCachesIfIdle()
     becomeAccessoryAppIfNeeded()
   }
 
@@ -281,6 +326,7 @@ final class VideoEditorManager {
       observers.removeValue(forKey: itemId)
     }
     windowControllers.removeValue(forKey: itemId)
+    trimCachesIfIdle()
     DiagnosticLogger.shared.log(.debug, .editor, "Video editor window closed", context: ["itemId": itemId.uuidString])
   }
 }

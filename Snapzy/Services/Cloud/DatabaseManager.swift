@@ -5,6 +5,7 @@
 //  Singleton managing the SQLite database connection and schema migrations via GRDB
 //
 
+import Dispatch
 import Foundation
 import GRDB
 import os.log
@@ -53,6 +54,7 @@ final class DatabaseManager: @unchecked Sendable {
   private static let stateLock = NSLock()
   private static var sharedInstance: DatabaseManager?
   private static var sharedFailure: DatabaseInitializationError?
+  private static var memoryPressureSource: DispatchSourceMemoryPressure?
   private static let databaseFileNames = ["snapzy.db", "snapzy.db-wal", "snapzy.db-shm"]
 
   let dbPool: DatabasePool
@@ -70,8 +72,20 @@ final class DatabaseManager: @unchecked Sendable {
     }
 
     do {
-      dbPool = try DatabasePool(path: databaseURL.path)
+      var configuration = Configuration()
+      // Cap concurrent reader pool to 2 (default 5) and trim SQLite per-connection page cache
+      // from 2 MB to 512 KB so idle background memory stays lean.
+      configuration.maximumReaderCount = 2
+      configuration.prepareDatabase { db in
+        try db.execute(sql: "PRAGMA cache_size = -512")
+        try db.execute(sql: "PRAGMA temp_store = FILE")
+        if !db.configuration.readonly {
+          try db.execute(sql: "PRAGMA journal_size_limit = 4194304")
+        }
+      }
+      dbPool = try DatabasePool(path: databaseURL.path, configuration: configuration)
       try Self.migrator.migrate(dbPool)
+      dbPool.releaseMemory()
       self.databaseURL = databaseURL
       logger.info("Database initialized at \(databaseURL.path)")
     } catch {
@@ -97,6 +111,7 @@ final class DatabaseManager: @unchecked Sendable {
     do {
       let manager = try DatabaseManager()
       sharedInstance = manager
+      installMemoryPressureHandlerLocked()
       return .success(manager)
     } catch let error as DatabaseInitializationError {
       sharedFailure = error
@@ -242,6 +257,32 @@ final class DatabaseManager: @unchecked Sendable {
     }
 
     return migrator
+  }
+
+  static func releaseSharedMemory() {
+    stateLock.lock()
+    let pool = sharedInstance?.dbPool
+    stateLock.unlock()
+    if let pool {
+      DispatchQueue.global(qos: .utility).async {
+        pool.releaseMemory()
+      }
+    }
+  }
+
+  private static func installMemoryPressureHandlerLocked() {
+    guard memoryPressureSource == nil else { return }
+    let source = DispatchSource.makeMemoryPressureSource(
+      eventMask: [.warning, .critical],
+      queue: DispatchQueue.main
+    )
+    source.setEventHandler {
+      MainActor.assumeIsolated {
+        DatabaseManager.releaseSharedMemory()
+      }
+    }
+    source.resume()
+    memoryPressureSource = source
   }
 
   private static func clearCachedFailure() {

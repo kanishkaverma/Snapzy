@@ -64,10 +64,7 @@ struct AboutSettingsView: View {
 
   private var heroSection: some View {
     VStack(spacing: 10) {
-      Image(nsImage: NSApp.applicationIconImage)
-        .resizable()
-        .aspectRatio(contentMode: .fit)
-        .frame(width: 96, height: 96)
+      PreferencesAppIconImage(size: 96)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous)) // radius-lint:allow — clips the app icon bitmap; matches the icon's own corner
         .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 6)
         .shadow(color: Color.black.opacity(0.06), radius: 3, x: 0, y: 1)

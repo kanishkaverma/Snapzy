@@ -22,7 +22,7 @@ struct PaintedSkyBackdrop: View {
     // never participates in layout.
     Color.clear
       .overlay {
-        if let image = Self.renderedImage {
+        if let image = Self.renderedImage() {
           Image(decorative: image, scale: 1)
             .resizable()
             .interpolation(.medium)
@@ -36,20 +36,33 @@ struct PaintedSkyBackdrop: View {
     .accessibilityHidden(true)
   }
 
-  /// Reference raster size. 2:1 matches the typical wide preview strip; the
-  /// content is soft enough that upscaling to Retina is visually lossless.
-  private static let renderSize = CGSize(width: 1200, height: 600)
+  /// Reference raster size. Blur radii were authored for a 600pt-wide preview, and the soft
+  /// cloud gradient upscales cleanly while cutting ImageRenderer RAM/CPU 4× vs 1200×600.
+  private static let renderSize = CGSize(width: 600, height: 300)
 
   @MainActor
-  private static let renderedImage: CGImage? = {
+  private static var cachedRenderedImage: CGImage?
+
+  @MainActor
+  private static func renderedImage() -> CGImage? {
+    if let cachedRenderedImage {
+      return cachedRenderedImage
+    }
     let renderer = ImageRenderer(
       content: PaintedSkyComposition()
         .frame(width: renderSize.width, height: renderSize.height)
     )
     renderer.scale = 1
     renderer.isOpaque = true
-    return renderer.cgImage
-  }()
+    let image = renderer.cgImage
+    cachedRenderedImage = image
+    return image
+  }
+
+  @MainActor
+  static func clearCache() {
+    cachedRenderedImage = nil
+  }
 }
 
 // MARK: - Composition

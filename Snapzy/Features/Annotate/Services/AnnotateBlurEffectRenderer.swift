@@ -49,12 +49,17 @@ nonisolated enum BlurEffectRenderer {
   static let sharedCIContext: CIContext = {
     if let metalDevice = MTLCreateSystemDefaultDevice() {
       return CIContext(mtlDevice: metalDevice, options: [
-        .cacheIntermediates: true,
+        .cacheIntermediates: false,
         .priorityRequestLow: false,
       ])
     }
-    return CIContext(options: [.cacheIntermediates: true])
+    return CIContext(options: [.cacheIntermediates: false])
   }()
+
+  /// Release GPU/CPU intermediate caches when no editor windows remain open.
+  static func clearCaches() {
+    sharedCIContext.clearCaches()
+  }
 
   private struct RegionMapping {
     let imageScaleX: CGFloat

@@ -341,8 +341,13 @@ final class RecordingToolbarWindow: NSWindow {
 
   override func close() {
     // A closed bar may outlive its session in a suspended start task. Stop observing so a later
-    // preference write cannot order it back on screen.
+    // preference write cannot order it back on screen, and drop its hosting/effect views immediately.
     NotificationCenter.default.removeObserver(self)
+    CaptureChromeWindowRegistry.shared.unregister(self)
+    orderOut(nil)
+    hostingView = nil
+    effectView = nil
+    contentView = nil
     super.close()
   }
 

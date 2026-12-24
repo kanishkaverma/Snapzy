@@ -111,6 +111,10 @@ class AnnotateWindow: NSWindow {
       }
   }
 
+  func cancelThemeObserver() {
+    themeObserver = nil
+  }
+
   /// Configure custom corner radius for the window
   private func configureCornerRadius() {
     applyCornerRadius()

@@ -43,9 +43,11 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
   private let state: AnnotateState
   private let quickAccessItemId: UUID?
   private var cancellables = Set<AnyCancellable>()
+  private var notificationObservers: [NSObjectProtocol] = []
+  private var didTeardown = false
 
-  /// Compressed PNG data of the original source image (before annotations are baked).
-  /// Captured on first open, reused across saves for session caching.
+  /// Compressed PNG/file data of the original source image (before annotations are baked).
+  /// Loaded lazily on first save/snapshot so viewing without editing avoids extra file reads.
   private var originalImageData: Data?
 
   /// Apply the configured startup tool (Settings > Annotate) and persist explicit
@@ -99,9 +101,9 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
       }
       self.state.includesTranslationsInExport = !sessionData.excludesTranslationsFromExport
     } else {
-      // First open: load image from disk and capture raw file bytes (fast, no re-encoding)
+      // First open: load image from disk; original file bytes are loaded lazily if saved
       let image = Self.loadImageWithCorrectScale(from: item.url) ?? item.thumbnail
-      self.originalImageData = Self.readFileData(from: item.url)
+      self.originalImageData = nil
       self.state = AnnotateState(image: image, url: item.url, quickAccessItemId: item.id, cloudURL: item.cloudURL, cloudKey: item.cloudKey, isCloudStale: item.isCloudStale)
     }
 
@@ -214,7 +216,7 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
     } else {
       let image = Self.loadImageWithCorrectScale(from: url)
         ?? NSImage(size: NSSize(width: 400, height: 300))
-      self.originalImageData = Self.readFileData(from: url)
+      self.originalImageData = nil
       self.state = AnnotateState(image: image, url: url)
     }
 
@@ -250,6 +252,10 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
   deinit {
     sourceFileAccess?.stop()
     cancellables.removeAll()
+    for observer in notificationObservers {
+      NotificationCenter.default.removeObserver(observer)
+    }
+    notificationObservers.removeAll()
   }
 
   private func setupContent() {
@@ -551,6 +557,39 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
     return false
   }
 
+  func windowWillClose(_ notification: Notification) {
+    teardownWindowResources()
+  }
+
+  private func teardownWindowResources() {
+    guard !didTeardown else { return }
+    didTeardown = true
+
+    state.agent.stop()
+    for observer in notificationObservers {
+      NotificationCenter.default.removeObserver(observer)
+    }
+    notificationObservers.removeAll()
+    cancellables.removeAll()
+    sourceFileAccess?.stop()
+    sourceFileAccess = nil
+    originalImageData = nil
+
+    if let annotateWindow = window as? AnnotateWindow {
+      annotateWindow.cancelThemeObserver()
+      annotateWindow.onEscape = nil
+      annotateWindow.interactionState = nil
+    }
+    window?.makeFirstResponder(nil)
+    window?.delegate = nil
+    window?.contentView = nil
+    window?.orderOut(nil)
+    state.releaseTransientCaches()
+    DispatchQueue.main.async { [weak self] in
+      self?.window = nil
+    }
+  }
+
   private func showUnsavedChangesAlert(for window: NSWindow) {
     let alert = NSAlert()
     alert.messageText = L10n.AnnotateUI.unsavedChangesTitle
@@ -569,7 +608,11 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
         self.performSaveAndClose()
 
       case .alertSecondButtonReturn:
-        self.forceClose()
+        // Defer close one runloop turn so AppKit finishes detaching the modal sheet cleanly
+        // before tearing down the parent AnnotateWindow.
+        DispatchQueue.main.async { [weak self] in
+          self?.forceClose()
+        }
 
       default:
         break
@@ -717,91 +760,65 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
   private func setupKeyboardShortcutObservers() {
     guard let window = self.window else { return }
 
-    NotificationCenter.default.addObserver(
-      forName: .annotateSave,
-      object: window,
-      queue: .main
-    ) { [weak self] _ in
+    let addObserver: (Notification.Name, @escaping (Notification) -> Void) -> Void = { [weak self] name, handler in
+      let token = NotificationCenter.default.addObserver(
+        forName: name,
+        object: window,
+        queue: .main,
+        using: handler
+      )
+      self?.notificationObservers.append(token)
+    }
+
+    addObserver(.annotateSave) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.performSave()
       }
     }
 
-    NotificationCenter.default.addObserver(
-      forName: .annotateSaveAs,
-      object: window,
-      queue: .main
-    ) { [weak self] _ in
+    addObserver(.annotateSaveAs) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.performSaveAs()
       }
     }
 
-    NotificationCenter.default.addObserver(
-      forName: .annotateCopyAndClose,
-      object: window,
-      queue: .main
-    ) { [weak self] _ in
+    addObserver(.annotateCopyAndClose) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.performCopy()
       }
     }
 
-    NotificationCenter.default.addObserver(
-      forName: .annotateTogglePin,
-      object: window,
-      queue: .main
-    ) { [weak self] _ in
+    addObserver(.annotateTogglePin) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.togglePin()
       }
     }
 
-    NotificationCenter.default.addObserver(
-      forName: .annotatePasteImage,
-      object: window,
-      queue: .main
-    ) { [weak self] _ in
+    addObserver(.annotatePasteImage) { [weak self] _ in
       MainActor.assumeIsolated {
         _ = self?.performPasteImage()
       }
     }
 
-    NotificationCenter.default.addObserver(
-      forName: .annotateAddImage,
-      object: window,
-      queue: .main
-    ) { [weak self] _ in
+    addObserver(.annotateAddImage) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.performAddImages()
       }
     }
 
-    NotificationCenter.default.addObserver(
-      forName: .annotateAutoRedactSensitiveData,
-      object: window,
-      queue: .main
-    ) { [weak self] _ in
+    addObserver(.annotateAutoRedactSensitiveData) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.state.autoRedactSensitiveData()
       }
     }
 
-    NotificationCenter.default.addObserver(
-      forName: .annotateAutoTranslate,
-      object: window,
-      queue: .main
-    ) { [weak self] _ in
+    addObserver(.annotateAutoTranslate) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.state.toggleAutoTranslate()
       }
     }
 
-    NotificationCenter.default.addObserver(
-      forName: .annotateAIPrompt,
-      object: window,
-      queue: .main
-    ) { [weak self] _ in
+    addObserver(.annotateAIPrompt) { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self else { return }
         let agent = self.state.agent
@@ -814,33 +831,21 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
       }
     }
 
-    NotificationCenter.default.addObserver(
-      forName: .annotateTranslateArea,
-      object: window,
-      queue: .main
-    ) { [weak self] _ in
+    addObserver(.annotateTranslateArea) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.state.toggleTranslateAreaSelection()
       }
     }
 
     // Drag-to-app: hide window when drag starts
-    NotificationCenter.default.addObserver(
-      forName: .annotateDragStarted,
-      object: window,
-      queue: .main
-    ) { [weak self] _ in
+    addObserver(.annotateDragStarted) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.handleDragStarted()
       }
     }
 
     // Drag-to-app: restore or close window when drag ends
-    NotificationCenter.default.addObserver(
-      forName: .annotateDragEnded,
-      object: window,
-      queue: .main
-    ) { [weak self] notification in
+    addObserver(.annotateDragEnded) { [weak self] notification in
       MainActor.assumeIsolated {
         let success = (notification.userInfo?["success"] as? Bool) ?? false
         self?.handleDragEnded(success: success)
@@ -938,9 +943,8 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
       QuickAccessManager.shared.markCloudStale(id: itemId)
     }
 
-    let capturedState = state
     Task.detached(priority: .userInitiated) {
-      guard await AnnotateExporter.saveToFile(image: renderedImage, state: capturedState) else {
+      guard await AnnotateExporter.saveToFileOffMain(image: renderedImage, sourceURL: sourceURL) else {
         DiagnosticLogger.shared.log(
           .error,
           .annotate,
@@ -1078,18 +1082,18 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
       }
 
       // Close window instantly
-      let capturedState = state
       forceClose()
 
-      // Save to disk in background
-      Task.detached(priority: .userInitiated) {
-        guard await AnnotateExporter.saveToFile(image: renderedImage, state: capturedState),
-              let sourceURL else { return }
-        await Self.persistCommittedSessionOffMain(sessionSnapshot, for: sourceURL)
-        await PostCaptureActionHandler.shared.copyEditedCaptureToClipboardIfEnabled(
-          for: .screenshot,
-          url: sourceURL
-        )
+      // Save to disk in background without retaining AnnotateState
+      if let renderedImage, let sourceURL {
+        Task.detached(priority: .userInitiated) {
+          guard await AnnotateExporter.saveToFileOffMain(image: renderedImage, sourceURL: sourceURL) else { return }
+          await Self.persistCommittedSessionOffMain(sessionSnapshot, for: sourceURL)
+          await PostCaptureActionHandler.shared.copyEditedCaptureToClipboardIfEnabled(
+            for: .screenshot,
+            url: sourceURL
+          )
+        }
       }
     } else {
       performSaveAs()
@@ -1111,13 +1115,15 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
       guard AnnotateExporter.confirmTransparencyLossIfNeeded(state: self.state, targetURL: url) else {
         return
       }
+      // Capture session snapshot before writing in case target overwrites sourceURL
+      let snapshot = self.makeSessionSnapshot()
       if AnnotateExporter.save(state: self.state, to: url) {
         self.state.markAsSaved()
         SoundManager.play("Pop")
         // Persist a sidecar keyed to the exported file so it stays re-editable (combine
         // session included) when reopened. Gated by AnnotationSessionStore.shouldPersist
         // (history enabled or an existing record) — same semantics as annotation saves.
-        if let snapshot = self.makeSessionSnapshot() {
+        if let snapshot {
           Self.persistCommittedSession(snapshot, for: url)
         }
         // Dismiss Quick Access card if present
@@ -1244,14 +1250,14 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
       QuickAccessManager.shared.markCloudStale(id: itemId)
     }
 
-    // Close instantly, save in background
-    let capturedState = state
+    // Close instantly, save in background without retaining AnnotateState
     let sourceURL = state.sourceURL
     forceClose()
-    Task.detached(priority: .userInitiated) {
-      guard await AnnotateExporter.saveToFile(image: renderedImage, state: capturedState),
-            let sourceURL else { return }
-      await Self.persistCommittedSessionOffMain(sessionSnapshot, for: sourceURL)
+    if let renderedImage, let sourceURL {
+      Task.detached(priority: .userInitiated) {
+        guard await AnnotateExporter.saveToFileOffMain(image: renderedImage, sourceURL: sourceURL) else { return }
+        await Self.persistCommittedSessionOffMain(sessionSnapshot, for: sourceURL)
+      }
     }
   }
 
@@ -1447,7 +1453,11 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
   // MARK: - Session Cache
 
   private func makeSessionSnapshot() -> AnnotationSessionData? {
-    AnnotateManager.shared.makeSessionData(for: state, originalImageData: originalImageData)
+    let snapshot = AnnotateManager.shared.makeSessionData(for: state, originalImageData: originalImageData)
+    if originalImageData == nil, let snapshot, !state.isSourceImageTransformed {
+      originalImageData = snapshot.originalImageData
+    }
+    return snapshot
   }
 
   /// Save current annotation state to session cache for re-editing

@@ -17,8 +17,23 @@ struct PreferencesSidebarView: View {
   @State private var activeResultID: String?
   @FocusState private var isSearchFocused: Bool
 
-  /// L10n strings are fixed for the app's lifetime, so the index is built once.
-  private static let searchEngine = PreferencesSearchEngine.standard()
+  /// Built lazily on first non-empty search query and released when Preferences closes.
+  @MainActor private static var cachedSearchEngine: PreferencesSearchEngine?
+
+  @MainActor
+  private static func resolveSearchEngine() -> PreferencesSearchEngine {
+    if let cachedSearchEngine {
+      return cachedSearchEngine
+    }
+    let built = PreferencesSearchEngine.standard()
+    cachedSearchEngine = built
+    return built
+  }
+
+  @MainActor
+  static func clearSearchCache() {
+    cachedSearchEngine = nil
+  }
 
   private var isSearching: Bool {
     !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -61,7 +76,11 @@ struct PreferencesSidebarView: View {
         .hidden()
     }
     .onChange(of: query) { newValue in
-      searchGroups = Self.searchEngine.groupedSearch(newValue)
+      if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        searchGroups = []
+      } else {
+        searchGroups = Self.resolveSearchEngine().groupedSearch(newValue)
+      }
       activeResultID = nil
     }
   }
@@ -502,8 +521,33 @@ struct PreferencesIconTile<Glyph: View>: View {
 struct PreferencesAppIconImage: View {
   var size: CGFloat
 
+  @MainActor private static var cachedIcons: [Int: NSImage] = [:]
+
+  @MainActor
+  static func clearCache() {
+    cachedIcons.removeAll()
+  }
+
+  @MainActor
+  private static func downsampledAppIcon(pointSize: CGFloat) -> NSImage {
+    let key = Int(pointSize.rounded())
+    if let cached = cachedIcons[key] {
+      return cached
+    }
+    let pixelSize = max(32, key * 2)
+    let source: NSImage? = NSApp.applicationIconImage
+    let targetSize = NSSize(width: pointSize, height: pointSize)
+    var proposedRect = NSRect(origin: .zero, size: NSSize(width: pixelSize, height: pixelSize))
+    if let cgImage = source?.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) {
+      let scaled = NSImage(cgImage: cgImage, size: targetSize)
+      cachedIcons[key] = scaled
+      return scaled
+    }
+    return source ?? NSImage()
+  }
+
   var body: some View {
-    Image(nsImage: NSApp.applicationIconImage)
+    Image(nsImage: Self.downsampledAppIcon(pointSize: size))
       .resizable()
       .scaledToFit()
       .frame(width: size, height: size)

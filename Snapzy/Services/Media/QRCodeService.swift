@@ -21,34 +21,36 @@ nonisolated final class QRCodeService: Sendable {
   }
 
   private static func detectSynchronously(in image: CGImage) throws -> QRCodeDetectionResult {
-    let request = VNDetectBarcodesRequest()
-    request.symbologies = [.qr]
+    try autoreleasepool {
+      let request = VNDetectBarcodesRequest()
+      request.symbologies = [.qr]
 
-    let handler = VNImageRequestHandler(cgImage: image, options: [:])
-    try handler.perform([request])
+      let handler = VNImageRequestHandler(cgImage: image, options: [:])
+      try handler.perform([request])
 
-    var unsupportedPayloadCount = 0
-    let detections = (request.results ?? []).compactMap { observation -> QRCodeDetection? in
-      guard observation.symbology == .qr else { return nil }
-      guard let payload = observation.payloadStringValue else {
-        unsupportedPayloadCount += 1
-        return nil
+      var unsupportedPayloadCount = 0
+      let detections = (request.results ?? []).compactMap { observation -> QRCodeDetection? in
+        guard observation.symbology == .qr else { return nil }
+        guard let payload = observation.payloadStringValue else {
+          unsupportedPayloadCount += 1
+          return nil
+        }
+
+        let trimmedPayload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPayload.isEmpty else { return nil }
+
+        return QRCodeDetection(
+          payload: payload,
+          boundingBox: observation.boundingBox,
+          classification: QRPayloadClassifier.classify(payload)
+        )
       }
 
-      let trimmedPayload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmedPayload.isEmpty else { return nil }
-
-      return QRCodeDetection(
-        payload: payload,
-        boundingBox: observation.boundingBox,
-        classification: QRPayloadClassifier.classify(payload)
+      return QRCodeDetectionResult(
+        detections: sortInReadingOrder(deduplicate(detections)),
+        unsupportedPayloadCount: unsupportedPayloadCount
       )
     }
-
-    return QRCodeDetectionResult(
-      detections: sortInReadingOrder(deduplicate(detections)),
-      unsupportedPayloadCount: unsupportedPayloadCount
-    )
   }
 
   private static func deduplicate(_ detections: [QRCodeDetection]) -> [QRCodeDetection] {

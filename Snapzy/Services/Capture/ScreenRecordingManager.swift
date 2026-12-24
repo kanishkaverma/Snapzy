@@ -1084,6 +1084,8 @@ final class ScreenRecordingManager: NSObject, ObservableObject {
         capturer.delegate = self
         microphoneCapturer = capturer
       }
+      // Waveform only renders when microphone audio is captured; skip per-buffer RMS work otherwise.
+      audioLevelMeter.setEnabled(captureMicrophone)
 
       let tracker = RecordingMouseTracker(recordingRect: captureGeometry.globalCaptureRect, fps: fps)
       mouseTracker = tracker
@@ -1799,9 +1801,10 @@ final class ScreenRecordingManager: NSObject, ObservableObject {
       "outputSize": "\(width)x\(height)",
     ])
 
-    // Create pixel buffer adaptor for BGRA input from ScreenCaptureKit
+    // Hardware-native 420v (NV12) pixel buffer adaptor matching ScreenCaptureKit output
+    // (1.5 bytes/px vs 4 bytes/px BGRA, avoiding per-frame BGRA->YUV conversion in VideoToolbox).
     let sourcePixelBufferAttributes: [String: Any] = [
-      kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+      kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
       kCVPixelBufferWidthKey as String: width,
       kCVPixelBufferHeightKey as String: height,
     ]
@@ -1976,13 +1979,13 @@ final class ScreenRecordingManager: NSObject, ObservableObject {
     let filter = makeContentFilter(display: display, content: content)
 
     let config = SCStreamConfiguration()
-    // Higher queue depth helps absorb transient encoder backpressure at 60 FPS.
-    config.queueDepth = fps >= 60 ? 8 : 5
+    // Balanced queue depth absorbs transient encoder backpressure while capping IOSurface RAM.
+    config.queueDepth = fps >= 60 ? 6 : 4
     config.width = captureGeometry.outputWidth
     config.height = captureGeometry.outputHeight
     config.scalesToFit = false
     config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
-    config.pixelFormat = kCVPixelFormatType_32BGRA
+    config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     config.showsCursor = showCursorInRecording && !isStudioRecording
     config.sourceRect = captureGeometry.sourceRect
     let captureResolutionMode: String

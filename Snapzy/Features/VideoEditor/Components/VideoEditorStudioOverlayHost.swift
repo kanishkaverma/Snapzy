@@ -37,22 +37,28 @@ struct VideoEditorStudioOverlayHost: View {
     .accessibilityHidden(true)
   }
 
-  /// Cursor + click effects (phase 2).
+  /// Cursor + click effects (phase 2). Mounted only when a Studio cursor resolver is active so
+  /// plain videos don't subscribe an empty overlay to the 30 Hz playback tick.
   @ViewBuilder
   private var sourceSpaceLayers: some View {
-    if let state {
+    if let state, state.cursorResolver != nil {
       VideoEditorCursorOverlayView(state: state, size: size)
     }
   }
 
-  /// Camera, then captions on top (same order as the export recipe).
+  /// Camera, then captions on top (same order as the export recipe). Each layer is gated so
+  /// unused Studio overlays stay unmounted and skip 30 Hz playback re-evaluations.
   @ViewBuilder
   private var canvasSpaceLayers: some View {
     if let state {
       let rect = videoRect ?? CGRect(origin: .zero, size: size)
-      VideoEditorCameraOverlayView(state: state, videoRect: rect)
-      VideoEditorCaptionOverlayView(state: state, videoRect: rect)
-        .allowsHitTesting(false)
+      if state.hasEditableCamera, state.cameraPreview != nil {
+        VideoEditorCameraOverlayView(state: state, videoRect: rect)
+      }
+      if !state.captions.isEmpty, state.captions.settings.isEnabled {
+        VideoEditorCaptionOverlayView(state: state, videoRect: rect)
+          .allowsHitTesting(false)
+      }
     }
   }
 }

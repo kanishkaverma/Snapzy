@@ -182,7 +182,9 @@ final class ScreenRulerOverlayView: NSView {
 
   func pointerMoved(to point: CGPoint) {
     delegate?.screenRulerOverlayViewDidReceivePointer(self)
-    pointerPixel = pixel(at: point)
+    let newPixel = pixel(at: point)
+    guard newPixel != pointerPixel || live == nil else { return }
+    pointerPixel = newPixel
     remeasure()
   }
 

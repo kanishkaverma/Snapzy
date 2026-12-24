@@ -16,8 +16,13 @@ enum AnnotateStampThumbnail {
   private static let cache: NSCache<NSString, NSImage> = {
     let cache = NSCache<NSString, NSImage>()
     cache.countLimit = 200
+    cache.totalCostLimit = 16 * 1024 * 1024
     return cache
   }()
+
+  static func clearCache() {
+    cache.removeAllObjects()
+  }
 
   static func image(for content: StampContent, height: CGFloat, isStickerStyle: Bool = true) -> NSImage {
     let width = (height * content.aspectRatio).rounded(.up)
@@ -35,7 +40,8 @@ enum AnnotateStampThumbnail {
       AnnotateStampRenderer.draw(stamp, in: rect, opacity: 1, context: context)
       return true
     }
-    cache.setObject(image, forKey: cacheKey)
+    let cost = max(Int(width * height * 16), 1)
+    cache.setObject(image, forKey: cacheKey, cost: cost)
     return image
   }
 }

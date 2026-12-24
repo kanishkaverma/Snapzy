@@ -335,8 +335,11 @@ final class SnapzyOnboardingWindowController: NSObject, NSWindowDelegate {
 
   func windowWillClose(_ notification: Notification) {
     MainActor.assumeIsolated {
-      self.window = nil
       let closingWindow = notification.object as? NSWindow
+      closingWindow?.contentView = nil
+      closingWindow?.delegate = nil
+      self.window = nil
+      SnapzyOnboardingWelcomeAudio.shared.purgeCaches()
       NSApp.revertActivationPolicyToAccessoryIfNeeded(excluding: closingWindow)
       self.onClose?()
     }
@@ -424,6 +427,7 @@ private final class OnboardingFinaleOverlayController {
 
   private func teardown() {
     panel?.orderOut(nil)
+    panel?.contentView = nil
     panel?.close()
     panel = nil
     onFinish()

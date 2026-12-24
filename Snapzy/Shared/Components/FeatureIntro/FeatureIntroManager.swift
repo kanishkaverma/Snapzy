@@ -13,18 +13,28 @@ public final class FeatureIntroManager {
   public static let shared = FeatureIntroManager()
   
   private var windowController: FeatureIntroWindowController?
+  private var closeObserver: NSObjectProtocol?
+  private var cachedRootConfig: FeatureIntroRootConfig?
+  private var didAttemptLoadConfig = false
   
   private init() {}
   
-  /// Loads the configuration from whats_new.json
+  /// Loads and caches the configuration from whats_new.json (immutable bundle resource)
   private func loadRootConfig() -> FeatureIntroRootConfig? {
+    if didAttemptLoadConfig {
+      return cachedRootConfig
+    }
+    didAttemptLoadConfig = true
+
     guard let url = Bundle.main.url(forResource: "whats_new", withExtension: "json"),
           let data = try? Data(contentsOf: url) else {
       return nil
     }
     
     do {
-      return try JSONDecoder().decode(FeatureIntroRootConfig.self, from: data)
+      let decoded = try JSONDecoder().decode(FeatureIntroRootConfig.self, from: data)
+      cachedRootConfig = decoded
+      return decoded
     } catch {
       print("Failed to decode whats_new.json: \(error)")
       return nil
@@ -71,14 +81,25 @@ public final class FeatureIntroManager {
     let controller = FeatureIntroWindowController(screens: screens)
     self.windowController = controller
     
-    // Clean up reference when window closes
-    NotificationCenter.default.addObserver(
+    if let closeObserver {
+      NotificationCenter.default.removeObserver(closeObserver)
+      self.closeObserver = nil
+    }
+
+    // Clean up reference, contentView, and observer token when window closes
+    closeObserver = NotificationCenter.default.addObserver(
       forName: NSWindow.willCloseNotification,
       object: controller.window,
       queue: .main
-    ) { [weak self] _ in
+    ) { [weak self] notification in
       MainActor.assumeIsolated {
-        self?.windowController = nil
+        guard let self else { return }
+        if let observer = self.closeObserver {
+          NotificationCenter.default.removeObserver(observer)
+          self.closeObserver = nil
+        }
+        (notification.object as? NSWindow)?.contentView = nil
+        self.windowController = nil
       }
     }
     

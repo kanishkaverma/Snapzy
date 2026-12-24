@@ -32,7 +32,7 @@ struct AnnotateSettingsPreview: View {
 
   var body: some View {
     Group {
-      if let image = Self.renderedImage {
+      if let image = Self.renderedImage() {
         Image(decorative: image, scale: Self.renderScale)
           .resizable()
           .interpolation(.high)
@@ -62,7 +62,13 @@ struct AnnotateSettingsPreview: View {
   private static let renderScale: CGFloat = 2
 
   @MainActor
-  private static let renderedImage: CGImage? = {
+  private static var cachedRenderedImage: CGImage?
+
+  @MainActor
+  private static func renderedImage() -> CGImage? {
+    if let cachedRenderedImage {
+      return cachedRenderedImage
+    }
     let renderer = ImageRenderer(
       content: AnnotateSettingsPreview().sceneCanvas
         .frame(width: canvas.width, height: canvas.height, alignment: .topLeading)
@@ -70,8 +76,15 @@ struct AnnotateSettingsPreview: View {
     )
     renderer.scale = renderScale
     renderer.isOpaque = true
-    return renderer.cgImage
-  }()
+    let image = renderer.cgImage
+    cachedRenderedImage = image
+    return image
+  }
+
+  @MainActor
+  static func clearCache() {
+    cachedRenderedImage = nil
+  }
 
   private var sceneCanvas: some View {
     ZStack(alignment: .topLeading) {

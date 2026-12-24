@@ -71,6 +71,12 @@ class VideoEditorWindow: NSWindow {
       }
   }
 
+  func teardown() {
+    themeObserver = nil
+    onTogglePlayback = nil
+    onAIPromptShortcut = nil
+  }
+
   func applyActiveEditorLevel() {
     level = Self.activeEditorLevel
   }

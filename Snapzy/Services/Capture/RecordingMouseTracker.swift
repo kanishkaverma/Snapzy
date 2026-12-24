@@ -98,7 +98,7 @@ final class RecordingMouseTracker {
     installGlobalMouseMonitor()
 
     let timer = Timer(timeInterval: sampleInterval, repeats: true) { [weak self] _ in
-      Task { @MainActor [weak self] in
+      MainActor.assumeIsolated {
         self?.appendCurrentSample(force: false, location: nil)
       }
     }
@@ -173,13 +173,28 @@ final class RecordingMouseTracker {
     )
 
     if !force, let lastSample = samples.last {
-      let minimumDelta = min(sampleInterval * 0.5, 1.0 / 240.0)
-      if sample.time - lastSample.time < minimumDelta,
-         sample.normalizedX == lastSample.normalizedX,
-         sample.normalizedY == lastSample.normalizedY,
-         sample.isInsideCapture == lastSample.isInsideCapture
-      {
-        return
+      let sameState =
+        sample.normalizedX == lastSample.normalizedX
+        && sample.normalizedY == lastSample.normalizedY
+        && sample.isInsideCapture == lastSample.isInsideCapture
+      if sameState {
+        let minimumDelta = min(sampleInterval * 0.5, 1.0 / 240.0)
+        if sample.time - lastSample.time < minimumDelta {
+          return
+        }
+        // Collapse interior stationary samples: keep the first and latest timestamp of a
+        // stationary run so piecewise-linear playback & AutoFocus interpolation stay identical
+        // without accumulating 60–120 redundant points per second while the mouse is still.
+        if samples.count >= 2 {
+          let previous = samples[samples.count - 2]
+          if previous.normalizedX == lastSample.normalizedX,
+             previous.normalizedY == lastSample.normalizedY,
+             previous.isInsideCapture == lastSample.isInsideCapture
+          {
+            samples[samples.count - 1] = sample
+            return
+          }
+        }
       }
     }
 
@@ -190,8 +205,14 @@ final class RecordingMouseTracker {
     guard globalMouseMonitor == nil else { return }
 
     globalMouseMonitor = mouseMonitorInstaller { [weak self] in
-      Task { @MainActor [weak self] in
-        self?.appendCurrentSample(force: false, location: nil)
+      if Thread.isMainThread {
+        MainActor.assumeIsolated {
+          self?.appendCurrentSample(force: false, location: nil)
+        }
+      } else {
+        Task { @MainActor [weak self] in
+          self?.appendCurrentSample(force: false, location: nil)
+        }
       }
     }
   }

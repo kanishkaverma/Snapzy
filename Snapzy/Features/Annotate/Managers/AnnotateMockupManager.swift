@@ -14,8 +14,16 @@ final class MockupManager {
     static let shared = MockupManager()
 
     private var windowController: NSWindowController?
+    private var closeObserver: NSObjectProtocol?
 
     private init() {}
+
+    private func removeCloseObserver() {
+        if let closeObserver {
+            NotificationCenter.default.removeObserver(closeObserver)
+            self.closeObserver = nil
+        }
+    }
 
     // MARK: - Open Mockup
 
@@ -63,12 +71,15 @@ final class MockupManager {
         windowController = controller
 
         // Observe window close
-        NotificationCenter.default.addObserver(
+        removeCloseObserver()
+        closeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,
             object: window,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.removeCloseObserver()
+                self?.windowController?.window?.contentView = nil
                 self?.windowController = nil
             }
         }
@@ -76,6 +87,8 @@ final class MockupManager {
 
     /// Closes the mockup window
     func close() {
+        removeCloseObserver()
+        windowController?.window?.contentView = nil
         windowController?.close()
         windowController = nil
     }

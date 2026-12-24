@@ -491,6 +491,7 @@ final class DrawingCanvasNSView: NSView {
     for layerView in layerViews {
       layerView.autoresizingMask = [.width, .height]
       layerView.frame = bounds
+      layerView.isHidden = true
       addSubview(layerView)
     }
     overlayLayerView.drawBody = { [weak self] dirtyRect in self?.drawSpotlightOverlay(dirtyRect: dirtyRect) }
@@ -500,6 +501,7 @@ final class DrawingCanvasNSView: NSView {
     staticAboveLayerView.drawBody = { [weak self] dirtyRect in self?.drawStaticAbove(dirtyRect: dirtyRect) }
     previewLayerView.drawBody = { [weak self] dirtyRect in self?.drawGesturePreview(dirtyRect: dirtyRect) }
     selectionChromeLayerView.drawBody = { [weak self] dirtyRect in self?.drawSelectionChrome(dirtyRect: dirtyRect) }
+    syncLayerVisibility()
 
     // Enable mouse tracking for cursor updates
     let trackingArea = NSTrackingArea(
@@ -560,9 +562,50 @@ final class DrawingCanvasNSView: NSView {
       .store(in: &stateObservers)
   }
 
+  private func setLayerActive(_ layerView: CanvasLayerView, isActive: Bool) {
+    if isActive {
+      if layerView.isHidden {
+        layerView.isHidden = false
+        layerView.needsDisplay = true
+      }
+    } else {
+      if !layerView.isHidden {
+        layerView.isHidden = true
+      }
+      layerView.layer?.contents = nil
+    }
+  }
+
+  /// Hide empty layer views and drop their CoreAnimation backing stores so idle/empty layers
+  /// allocate zero RGBA surface memory while active layers composite identically.
+  private func syncLayerVisibility() {
+    let displayItems = currentDisplayItems()
+    let partitioned = partitionedDisplayItems()
+    let hasSpotlight = displayItems.contains { item in
+      if case .spotlight = item.type { return true }
+      return false
+    } || (isDrawing && state.selectedTool == .spotlight && dragStart != nil)
+    let hasSelection = !state.selectedAnnotationIds.isEmpty
+    let hasRotationLabel = isResizingAnnotation && activeResizeHandle == .rotation
+    let hasPreview = isDrawing
+      || isSelectingArea
+      || state.combineDropPreview != nil
+      || (state.selectedTool == .measure && measureHoverItem != nil)
+      || (state.selectedTool == .magnifier && magnifierHoverItem != nil)
+
+    setLayerActive(overlayLayerView, isActive: hasSpotlight)
+    setLayerActive(selectionUnderlayLayerView, isActive: hasSelection)
+    setLayerActive(staticBelowLayerView, isActive: !partitioned.below.isEmpty)
+    setLayerActive(draggedLayerView, isActive: !partitioned.dragged.isEmpty)
+    setLayerActive(staticAboveLayerView, isActive: !partitioned.above.isEmpty)
+    setLayerActive(previewLayerView, isActive: hasPreview)
+    setLayerActive(selectionChromeLayerView, isActive: hasSelection || hasRotationLabel)
+  }
+
   /// Redraw all layers (content changed).
   func invalidateDrawing() {
-    for layerView in layerViews {
+    syncLayerVisibility()
+    for layerView in layerViews where !layerView.isHidden {
       layerView.needsDisplay = true
     }
   }
@@ -577,7 +620,8 @@ final class DrawingCanvasNSView: NSView {
       invalidateDrawing()
       return
     }
-    for layerView in liveLayerViews {
+    syncLayerVisibility()
+    for layerView in liveLayerViews where !layerView.isHidden {
       layerView.needsDisplay = true
     }
   }
@@ -585,14 +629,20 @@ final class DrawingCanvasNSView: NSView {
   /// Redraw only the editor-only selection layers. This keeps zooming smooth by
   /// retaining the static annotation backing stores.
   private func invalidateSelectionChrome() {
-    selectionUnderlayLayerView.needsDisplay = true
-    selectionChromeLayerView.needsDisplay = true
+    syncLayerVisibility()
+    if !selectionUnderlayLayerView.isHidden {
+      selectionUnderlayLayerView.needsDisplay = true
+    }
+    if !selectionChromeLayerView.isHidden {
+      selectionChromeLayerView.needsDisplay = true
+    }
   }
 
   private func invalidateDisplay(forImageRect imageRect: CGRect) {
+    syncLayerVisibility()
     let imagePadding = max(12, 24 / max(displayScale, 0.0001))
     let dirtyRect = imageToDisplay(imageRect.insetBy(dx: -imagePadding, dy: -imagePadding)).intersection(bounds)
-    for layerView in layerViews {
+    for layerView in layerViews where !layerView.isHidden {
       if dirtyRect.isNull || dirtyRect.isEmpty {
         layerView.needsDisplay = true
       } else {

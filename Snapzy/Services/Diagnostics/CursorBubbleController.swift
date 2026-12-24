@@ -138,9 +138,15 @@ final class CursorBubbleController {
     model.dismiss(reduceMotion: Self.reduceMotion)
     dismissTask = Task { [weak self] in
       try? await Task.sleep(nanoseconds: 220_000_000)
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, let self else { return }
+      // Tear down the NSHostingView so CursorBubbleDots' repeatForever animation cannot tick off-screen.
       panel.orderOut(nil)
-      self?.stopFollowing()
+      panel.contentView = nil
+      panel.close()
+      if self.panel === panel {
+        self.panel = nil
+      }
+      self.stopFollowing()
     }
   }
 

@@ -93,11 +93,55 @@ final class AnnotateManager {
 
   private var windowControllers: [UUID: AnnotateWindowController] = [:]
   private var manualWindowControllers: [UUID: AnnotateWindowController] = [:]
+  private var closeObservers: [UUID: NSObjectProtocol] = [:]
 
   /// In-memory cache: original image + annotations, keyed by QuickAccessItem.id
   private var sessionCache: [UUID: AnnotationSessionData] = [:]
+  private var sessionCacheOrder: [UUID] = []
+  private static let maxSessionCacheBytes = 64 * 1024 * 1024  // 64 MB budget
 
   private init() {}
+
+  private func removeCloseObserver(for id: UUID) {
+    if let token = closeObservers.removeValue(forKey: id) {
+      NotificationCenter.default.removeObserver(token)
+    }
+  }
+
+  /// Release shared GPU/CI/wallpaper/stamp caches once no Annotate windows remain open.
+  private func trimIdleCachesIfNeeded() {
+    guard !hasOpenWindows else { return }
+    BlurEffectRenderer.clearCaches()
+    AnnotateImageAdjustmentRenderer.clearCaches()
+    SystemWallpaperManager.shared.clearPreviewCache()
+    StampRasterCache.clearCache()
+    AnnotateStampThumbnail.clearCache()
+    VisionOCRWorker.clearCaches()
+    ForegroundCutoutService.clearCaches()
+  }
+
+  private static func estimatedByteSize(of data: AnnotationSessionData) -> Int {
+    let embeddedBytes = data.embeddedImageAssetsData.values.reduce(0) { $0 + $1.count }
+    return data.originalImageData.count + (data.cutoutImageData?.count ?? 0) + embeddedBytes
+  }
+
+  private func enforceSessionCacheBudget() {
+    var totalBytes = sessionCache.values.reduce(0) { $0 + Self.estimatedByteSize(of: $1) }
+    guard totalBytes > Self.maxSessionCacheBytes else { return }
+
+    var index = 0
+    while totalBytes > Self.maxSessionCacheBytes && index < sessionCacheOrder.count {
+      let candidateId = sessionCacheOrder[index]
+      if windowControllers[candidateId] != nil {
+        index += 1
+        continue
+      }
+      sessionCacheOrder.remove(at: index)
+      if let removed = sessionCache.removeValue(forKey: candidateId) {
+        totalBytes -= Self.estimatedByteSize(of: removed)
+      }
+    }
+  }
 
   // MARK: - Activation Policy Management
 
@@ -142,7 +186,7 @@ final class AnnotateManager {
 
     let sessionData = sessionCache[item.id] ?? AnnotationSessionStore.shared.load(for: item.url)
     if let sessionData, sessionCache[item.id] == nil {
-      sessionCache[item.id] = sessionData
+      saveSessionData(sessionData, for: item.id)
     }
     let controller = AnnotateWindowController(item: item, sessionData: sessionData)
     windowControllers[item.id] = controller
@@ -153,14 +197,17 @@ final class AnnotateManager {
 
     // Remove from tracking when window closes
     let itemId = item.id
+    removeCloseObserver(for: itemId)
     if let window = controller.window {
-      NotificationCenter.default.addObserver(
+      closeObservers[itemId] = NotificationCenter.default.addObserver(
         forName: NSWindow.willCloseNotification,
         object: window,
         queue: .main
       ) { [weak self] _ in
         MainActor.assumeIsolated {
+          self?.removeCloseObserver(for: itemId)
           self?.windowControllers.removeValue(forKey: itemId)
+          self?.trimIdleCachesIfNeeded()
           self?.becomeAccessoryAppIfNeeded()
 
           // Resume Quick Access countdown
@@ -185,6 +232,12 @@ final class AnnotateManager {
     }
     manualWindowControllers.removeAll()
 
+    for token in closeObservers.values {
+      NotificationCenter.default.removeObserver(token)
+    }
+    closeObservers.removeAll()
+
+    trimIdleCachesIfNeeded()
     becomeAccessoryAppIfNeeded()
   }
 
@@ -217,13 +270,15 @@ final class AnnotateManager {
 
     // Remove from tracking when window closes
     if let window = controller.window {
-      NotificationCenter.default.addObserver(
+      closeObservers[controllerId] = NotificationCenter.default.addObserver(
         forName: NSWindow.willCloseNotification,
         object: window,
         queue: .main
       ) { [weak self] _ in
         MainActor.assumeIsolated {
+          self?.removeCloseObserver(for: controllerId)
           self?.windowControllers.removeValue(forKey: controllerId)
+          self?.trimIdleCachesIfNeeded()
           self?.becomeAccessoryAppIfNeeded()
         }
       }
@@ -249,13 +304,15 @@ final class AnnotateManager {
 
     // Clear reference when window closes
     if let window = controller.window {
-      NotificationCenter.default.addObserver(
+      closeObservers[controllerId] = NotificationCenter.default.addObserver(
         forName: NSWindow.willCloseNotification,
         object: window,
         queue: .main
       ) { [weak self] _ in
         MainActor.assumeIsolated {
+          self?.removeCloseObserver(for: controllerId)
           self?.manualWindowControllers.removeValue(forKey: controllerId)
+          self?.trimIdleCachesIfNeeded()
           self?.becomeAccessoryAppIfNeeded()
         }
       }
@@ -274,13 +331,15 @@ final class AnnotateManager {
     manualWindowControllers[controllerID] = controller
 
     if let window = controller.window {
-      NotificationCenter.default.addObserver(
+      closeObservers[controllerID] = NotificationCenter.default.addObserver(
         forName: NSWindow.willCloseNotification,
         object: window,
         queue: .main
       ) { [weak self] _ in
         MainActor.assumeIsolated {
+          self?.removeCloseObserver(for: controllerID)
           self?.manualWindowControllers.removeValue(forKey: controllerID)
+          self?.trimIdleCachesIfNeeded()
           self?.becomeAccessoryAppIfNeeded()
         }
       }
@@ -306,23 +365,29 @@ final class AnnotateManager {
     cutoutAutoAppliedCropRect: CGRect? = nil,
     embeddedImageAssetsData: [UUID: Data] = [:]
   ) {
-    sessionCache[itemId] = AnnotationSessionData(
-      originalImageData: originalImageData,
-      annotations: annotations,
-      canvasEffects: canvasEffects,
-      selectedCanvasPresetId: selectedCanvasPresetId,
-      isSelectedCanvasPresetDirty: isSelectedCanvasPresetDirty,
-      cropRect: cropRect,
-      isCutoutApplied: isCutoutApplied,
-      cutoutImageData: cutoutImageData,
-      didCutoutAutoApplyCrop: didCutoutAutoApplyCrop,
-      cutoutAutoAppliedCropRect: cutoutAutoAppliedCropRect,
-      embeddedImageAssetsData: embeddedImageAssetsData
+    saveSessionData(
+      AnnotationSessionData(
+        originalImageData: originalImageData,
+        annotations: annotations,
+        canvasEffects: canvasEffects,
+        selectedCanvasPresetId: selectedCanvasPresetId,
+        isSelectedCanvasPresetDirty: isSelectedCanvasPresetDirty,
+        cropRect: cropRect,
+        isCutoutApplied: isCutoutApplied,
+        cutoutImageData: cutoutImageData,
+        didCutoutAutoApplyCrop: didCutoutAutoApplyCrop,
+        cutoutAutoAppliedCropRect: cutoutAutoAppliedCropRect,
+        embeddedImageAssetsData: embeddedImageAssetsData
+      ),
+      for: itemId
     )
   }
 
   func saveSessionData(_ sessionData: AnnotationSessionData, for itemId: UUID) {
     sessionCache[itemId] = sessionData
+    sessionCacheOrder.removeAll { $0 == itemId }
+    sessionCacheOrder.append(itemId)
+    enforceSessionCacheBudget()
   }
 
   /// Get cached session data for an item
@@ -333,6 +398,7 @@ final class AnnotateManager {
   /// Clear session data when QA card is dismissed
   func clearSessionData(for itemId: UUID) {
     sessionCache.removeValue(forKey: itemId)
+    sessionCacheOrder.removeAll { $0 == itemId }
   }
 
   func makeSessionData(for state: AnnotateState, originalImageData: Data? = nil) -> AnnotationSessionData? {

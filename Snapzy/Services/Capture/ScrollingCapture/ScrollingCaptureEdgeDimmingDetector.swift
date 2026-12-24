@@ -25,20 +25,30 @@ nonisolated struct ScrollingCaptureLumaPlane {
   /// Builds the plane from a premultiplied RGBA buffer whose first row is the
   /// top row of the image.
   init(rgbaPixels: [UInt8], width: Int, height: Int, bytesPerRow: Int) {
-    var luma = [UInt8](repeating: 0, count: width * height)
-    for y in 0..<height {
-      let sourceRow = y * bytesPerRow
-      let destinationRow = y * width
-      for x in 0..<width {
-        let index = sourceRow + x * 4
-        let value =
-          Int(rgbaPixels[index]) * 299 +
-          Int(rgbaPixels[index + 1]) * 587 +
-          Int(rgbaPixels[index + 2]) * 114
-        luma[destinationRow + x] = UInt8(value / 1000)
+    let pixelCount = width * height
+    var luma = [UInt8](repeating: 0, count: pixelCount)
+    rgbaPixels.withUnsafeBufferPointer { srcBuf in
+      luma.withUnsafeMutableBufferPointer { dstBuf in
+        guard let srcBase = srcBuf.baseAddress, let dstBase = dstBuf.baseAddress else { return }
+        for y in 0..<height {
+          let sourceRow = y * bytesPerRow
+          let destinationRow = y * width
+          for x in 0..<width {
+            let index = sourceRow + x * 4
+            let value =
+              Int(srcBase[index]) * 299 +
+              Int(srcBase[index + 1]) * 587 +
+              Int(srcBase[index + 2]) * 114
+            dstBase[destinationRow + x] = UInt8(value / 1000)
+          }
+        }
       }
     }
     self.init(width: width, height: height, pixels: luma)
+  }
+
+  func withUnsafePixels<R>(_ body: (UnsafeBufferPointer<UInt8>) -> R) -> R {
+    pixels.withUnsafeBufferPointer(body)
   }
 
   init?(cgImage: CGImage) {

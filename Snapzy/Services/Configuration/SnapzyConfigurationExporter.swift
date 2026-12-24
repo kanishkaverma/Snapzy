@@ -47,9 +47,8 @@ enum SnapzyConfigurationExporter {
     writer.value("export_location", SnapzyConfigurationPaths.collapsingHomePath(SandboxFileAccessManager.shared.exportLocationPath))
 
     writer.section("updates")
-    let updater = UpdaterManager.shared.updater
-    writer.value("check_automatically", updater.automaticallyChecksForUpdates)
-    writer.value("download_automatically", updater.automaticallyDownloadsUpdates)
+    writer.value("check_automatically", UpdaterManager.automaticallyChecksForUpdates(defaults: defaults))
+    writer.value("download_automatically", UpdaterManager.automaticallyDownloadsUpdates(defaults: defaults))
     writer.value("channel", UpdaterManager.channel.rawValue)
 
     writer.section("diagnostics")

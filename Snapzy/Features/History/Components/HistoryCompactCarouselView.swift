@@ -13,6 +13,7 @@ struct HistoryCompactCarouselView: View {
   let selectedId: UUID?
   let selectionRevealTrigger: Int
   @Binding var scrollOffset: CGFloat
+  let cloudUploadStates: [UUID: HistoryCloudUploadState]
   let onSelect: (CaptureHistoryRecord) -> Void
 
   @State private var dragTranslation: CGFloat = 0
@@ -40,7 +41,8 @@ struct HistoryCompactCarouselView: View {
             isSelected: selectedId == record.id,
             onTap: { onSelect(record) },
             reservedScrollAxis: metrics.isScrollable ? .horizontal : nil,
-            backgroundStyle: backgroundStyle
+            backgroundStyle: backgroundStyle,
+            cloudUploadState: cloudUploadStates[record.id]
           )
           .equatable()
           .frame(width: cardWidth)

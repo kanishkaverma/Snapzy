@@ -194,20 +194,48 @@ nonisolated enum ScrollingCaptureOffsetVerifier {
       var rowsWithContent = 0
       var informativeRows = 0
       var matchedRows = 0
+      let width = previous.width
+      let height = previous.height
 
-      for row in rows {
-        guard row.y < upper else { break }
-        if row.hasContent { rowsWithContent += 1 }
-        guard row.isInformative else { continue }
-        informativeRows += 1
+      previous.withUnsafePixels { prevBuf in
+        guard let prevBase = prevBuf.baseAddress else { return }
+        for row in rows {
+          guard row.y < upper else { break }
+          if row.hasContent { rowsWithContent += 1 }
+          guard row.isInformative else { continue }
+          informativeRows += 1
 
-        var agreeing = 0
-        for index in row.columns.indices {
-          let previousValue = previous.value(x: row.columns[index], y: row.y + offset)
-          if abs(row.values[index] - previousValue) <= maximumSampleDifference { agreeing += 1 }
-        }
-        if Double(agreeing) / Double(row.columns.count) >= minimumMatchingSampleFraction {
-          matchedRows += 1
+          let prevY = row.y + offset
+          guard prevY >= 0, prevY < height else { continue }
+          let prevRowOffset = prevY * width
+          let count = row.columns.count
+          guard count > 0 else { continue }
+          // Minimum agreeing samples required to meet `minimumMatchingSampleFraction` (0.8).
+          let requiredAgreeing = Int(ceil(Double(count) * minimumMatchingSampleFraction - 1e-12))
+          let maxDisagreeing = count - requiredAgreeing
+
+          var agreeing = 0
+          var disagreeing = 0
+          row.columns.withUnsafeBufferPointer { colBuf in
+            row.values.withUnsafeBufferPointer { valBuf in
+              guard let colBase = colBuf.baseAddress, let valBase = valBuf.baseAddress else { return }
+              for index in 0..<count {
+                let col = colBase[index]
+                let previousValue = (col >= 0 && col < width) ? Int(prevBase[prevRowOffset + col]) : 0
+                if abs(valBase[index] - previousValue) <= maximumSampleDifference {
+                  agreeing += 1
+                } else {
+                  disagreeing += 1
+                  if disagreeing > maxDisagreeing {
+                    break
+                  }
+                }
+              }
+            }
+          }
+          if Double(agreeing) / Double(count) >= minimumMatchingSampleFraction {
+            matchedRows += 1
+          }
         }
       }
 

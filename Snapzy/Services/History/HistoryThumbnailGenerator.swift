@@ -190,6 +190,9 @@ final class HistoryThumbnailGenerator {
     }
 
     memoryCache.removeAllObjects()
+    stateQueue.sync {
+      memoryCacheKeysByRecordId.removeAll()
+    }
 
     // Clear all thumbnail paths in database
     DispatchQueue.main.async {
@@ -201,6 +204,15 @@ final class HistoryThumbnailGenerator {
         "All history thumbnails cleared",
         context: ["thumbnailCount": "\(contents.count)"]
       )
+    }
+  }
+
+  /// Evict decoded thumbnails from RAM when the History UI is dismissed.
+  /// Disk-backed JPEGs remain intact for fast reload when reopened.
+  func trimMemoryCache() {
+    memoryCache.removeAllObjects()
+    stateQueue.sync {
+      memoryCacheKeysByRecordId.removeAll()
     }
   }
 
@@ -218,38 +230,44 @@ final class HistoryThumbnailGenerator {
   // MARK: - Private
 
   private func resolveThumbnailImage(for record: CaptureHistoryRecord, identity: ThumbnailCacheIdentity) -> NSImage? {
-    if let cachedURL = existingThumbnailURL(for: record, identity: identity),
-      let cachedImage = decodeThumbnail(at: cachedURL)
-    {
-      return cachedImage
+    autoreleasepool {
+      if let cachedURL = existingThumbnailURL(for: record, identity: identity),
+        let cachedImage = decodeThumbnail(at: cachedURL)
+      {
+        return cachedImage
+      }
+
+      guard FileManager.default.fileExists(atPath: record.filePath) else {
+        logger.debug("File missing, skipping thumbnail: \(record.fileName)")
+        DiagnosticLogger.shared.log(
+          .debug,
+          .history,
+          "History thumbnail skipped; source file missing",
+          context: ["fileName": record.fileName, "type": record.captureType.rawValue]
+        )
+        return nil
+      }
+
+      let generatedThumbnail: GeneratedThumbnail?
+      switch record.captureType {
+      case .screenshot, .gif:
+        generatedThumbnail = generateImageThumbnail(for: record, identity: identity)
+      case .video:
+        generatedThumbnail = generateVideoThumbnail(for: record, identity: identity)
+      }
+
+      guard let generatedThumbnail else { return nil }
+
+      if record.thumbnailPath != generatedThumbnail.url.path {
+        let recordId = record.id
+        let path = generatedThumbnail.url.path
+        DispatchQueue.main.async {
+          CaptureHistoryStore.shared.enqueueThumbnailPathUpdate(id: recordId, path: path)
+        }
+      }
+
+      return generatedThumbnail.image
     }
-
-    guard FileManager.default.fileExists(atPath: record.filePath) else {
-      logger.debug("File missing, skipping thumbnail: \(record.fileName)")
-      DiagnosticLogger.shared.log(
-        .debug,
-        .history,
-        "History thumbnail skipped; source file missing",
-        context: ["fileName": record.fileName, "type": record.captureType.rawValue]
-      )
-      return nil
-    }
-
-    let generatedThumbnail: GeneratedThumbnail?
-    switch record.captureType {
-    case .screenshot, .gif:
-      generatedThumbnail = generateImageThumbnail(for: record, identity: identity)
-    case .video:
-      generatedThumbnail = generateVideoThumbnail(for: record, identity: identity)
-    }
-
-    guard let generatedThumbnail else { return nil }
-
-    DispatchQueue.main.async {
-      CaptureHistoryStore.shared.updateThumbnailPath(id: record.id, path: generatedThumbnail.url.path)
-    }
-
-    return generatedThumbnail.image
   }
 
   private func generateImageThumbnail(for record: CaptureHistoryRecord, identity: ThumbnailCacheIdentity) -> GeneratedThumbnail? {

@@ -31,7 +31,10 @@ enum AnnotateImageDropLoader {
           completion(nil)
           return
         }
-        completion(AnnotateDroppedImage(image: image, data: image.tiffRepresentation))
+        completion(AnnotateDroppedImage(
+          image: image,
+          data: AnnotateExporter.imageData(from: image, for: "png")
+        ))
       }
       return true
     }
@@ -510,6 +513,16 @@ struct AnnotateCanvasView: View {
 
   @ViewBuilder
   private func backgroundLayer(width: CGFloat, height: CGFloat) -> some View {
+    if state.backgroundStyle == .none {
+      EmptyView()
+    } else {
+      styledBackgroundLayer(width: width, height: height)
+        .drawingGroup() // Rasterize non-empty background to Metal texture for performance
+    }
+  }
+
+  @ViewBuilder
+  private func styledBackgroundLayer(width: CGFloat, height: CGFloat) -> some View {
     let currentShadowIntensity = state.effectiveShadowIntensity
 
     Group {
@@ -566,7 +579,6 @@ struct AnnotateCanvasView: View {
           )
       }
     }
-    .drawingGroup() // Rasterize to Metal texture for performance
   }
 
   @ViewBuilder

@@ -59,7 +59,13 @@ final class ForegroundCutoutService {
 
   static let shared = ForegroundCutoutService()
 
+  private nonisolated static let ciContext = CIContext(options: [.cacheIntermediates: false])
+
   private init() {}
+
+  nonisolated static func clearCaches() {
+    ciContext.clearCaches()
+  }
 
   /// Extract foreground and evaluate whether auto-crop can be applied safely.
   /// - Parameters:
@@ -155,47 +161,48 @@ final class ForegroundCutoutService {
     from image: CGImage,
     cropToSubject: Bool
   ) throws -> CGImage {
-    let request = VNGenerateForegroundInstanceMaskRequest()
-    let handler = VNImageRequestHandler(cgImage: image, options: [:])
+    try autoreleasepool {
+      let request = VNGenerateForegroundInstanceMaskRequest()
+      let handler = VNImageRequestHandler(cgImage: image, options: [:])
 
-    do {
-      try handler.perform([request])
-    } catch {
-      throw ForegroundCutoutError.cutoutFailed(error)
+      do {
+        try handler.perform([request])
+      } catch {
+        throw ForegroundCutoutError.cutoutFailed(error)
+      }
+
+      guard let observation = request.results?.first else {
+        throw ForegroundCutoutError.noSubjectDetected
+      }
+
+      let instances = observation.allInstances
+      guard !instances.isEmpty else {
+        throw ForegroundCutoutError.noSubjectDetected
+      }
+
+      let maskedPixelBuffer: CVPixelBuffer
+      do {
+        maskedPixelBuffer = try observation.generateMaskedImage(
+          ofInstances: instances,
+          from: handler,
+          croppedToInstancesExtent: cropToSubject
+        )
+      } catch {
+        throw ForegroundCutoutError.cutoutFailed(error)
+      }
+
+      let ciImage = CIImage(cvPixelBuffer: maskedPixelBuffer)
+      let extent = ciImage.extent.integral
+      guard !extent.isEmpty else {
+        throw ForegroundCutoutError.imageConversionFailed
+      }
+
+      guard let output = ciContext.createCGImage(ciImage, from: extent) else {
+        throw ForegroundCutoutError.imageConversionFailed
+      }
+
+      return output
     }
-
-    guard let observation = request.results?.first else {
-      throw ForegroundCutoutError.noSubjectDetected
-    }
-
-    let instances = observation.allInstances
-    guard !instances.isEmpty else {
-      throw ForegroundCutoutError.noSubjectDetected
-    }
-
-    let maskedPixelBuffer: CVPixelBuffer
-    do {
-      maskedPixelBuffer = try observation.generateMaskedImage(
-        ofInstances: instances,
-        from: handler,
-        croppedToInstancesExtent: cropToSubject
-      )
-    } catch {
-      throw ForegroundCutoutError.cutoutFailed(error)
-    }
-
-    let ciImage = CIImage(cvPixelBuffer: maskedPixelBuffer)
-    let extent = ciImage.extent.integral
-    guard !extent.isEmpty else {
-      throw ForegroundCutoutError.imageConversionFailed
-    }
-
-    let context = CIContext(options: nil)
-    guard let output = context.createCGImage(ciImage, from: extent) else {
-      throw ForegroundCutoutError.imageConversionFailed
-    }
-
-    return output
   }
 
   @available(macOS 14.0, *)
